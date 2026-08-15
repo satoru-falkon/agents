@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"syscall"
+	"time"
 )
 
 type opencodeRunner struct{ command string }
@@ -15,6 +17,14 @@ func (r *opencodeRunner) Run(ctx context.Context, req RunRequest) (RunResult, er
 	defer cancel()
 	cmd := exec.CommandContext(ctx, r.command, "run", "--model", req.Model, req.Prompt)
 	cmd.Dir = req.WorkDir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // kill the whole group
+	}
+	cmd.WaitDelay = 2 * time.Second // backstop: force-close pipes if anything survives
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return RunResult{}, fmt.Errorf("opencode: %w: %s", err, truncate(string(out), 2000))

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"syscall"
+	"time"
 )
 
 type claudeRunner struct{ command string }
@@ -18,6 +20,14 @@ func (r *claudeRunner) Run(ctx context.Context, req RunRequest) (RunResult, erro
 	cmd := exec.CommandContext(ctx, r.command, "-p", "--model", req.Model, "--output-format", "json")
 	cmd.Dir = req.WorkDir
 	cmd.Stdin = strings.NewReader(req.Prompt)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // kill the whole group
+	}
+	cmd.WaitDelay = 2 * time.Second // backstop: force-close pipes if anything survives
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return RunResult{}, fmt.Errorf("claude: %w: %s", err, truncate(string(out), 2000))
