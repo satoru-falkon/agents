@@ -39,11 +39,19 @@ func (r *claudeRunner) Run(ctx context.Context, req RunRequest) (RunResult, erro
 	}
 	// The stub/CLI prints argv lines before the JSON in tests; find the JSON object.
 	if i := strings.Index(raw, "{"); i >= 0 {
-		if json.Unmarshal([]byte(raw[i:]), &envelope) == nil && envelope.Result != "" {
+		if json.Unmarshal([]byte(raw[i:]), &envelope) == nil {
+			// Check is_error first, independent of result content
 			if envelope.IsError {
-				return RunResult{}, fmt.Errorf("claude reported error: %s", truncate(envelope.Result, 2000))
+				msg := envelope.Result
+				if msg == "" {
+					msg = truncate(raw, 2000)
+				}
+				return RunResult{}, fmt.Errorf("claude reported error: %s", truncate(msg, 2000))
 			}
-			raw = envelope.Result
+			// Only use result if no error and result is non-empty
+			if envelope.Result != "" {
+				raw = envelope.Result
+			}
 		}
 	}
 	return RunResult{RawOutput: raw, Model: req.Model}, nil

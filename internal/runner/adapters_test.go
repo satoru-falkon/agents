@@ -52,6 +52,18 @@ func TestClaudeAdapterUnwrapsEnvelope(t *testing.T) {
 	}
 }
 
+func TestClaudeAdapterReportsErrorWithEmptyResult(t *testing.T) {
+	stub := writeStub(t, `{"result": "", "is_error": true}`)
+	r := NewClaude(stub)
+	_, err := r.Run(context.Background(), RunRequest{Prompt: "p", Model: "m", WorkDir: t.TempDir(), Timeout: time.Minute})
+	if err == nil {
+		t.Fatal("expected error for is_error: true, got nil")
+	}
+	if !strings.Contains(err.Error(), "reported error") {
+		t.Fatalf("error message doesn't indicate claude error: %v", err)
+	}
+}
+
 func TestTimeoutKillsProcess(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "sleeper")
