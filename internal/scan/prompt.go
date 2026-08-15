@@ -29,10 +29,14 @@ func BuildScanPrompt(in PromptInput) string {
 		b.WriteString("\n\n")
 	}
 	b.WriteString("## Scope\n")
-	if in.Scope == "diff" && len(in.ScopeFiles) > 0 {
-		b.WriteString("Focus on these recently changed files (you may read any file for context, but findings must be grounded in this list):\n")
-		for _, f := range in.ScopeFiles {
-			fmt.Fprintf(&b, "- %s\n", f)
+	if in.Scope == "diff" {
+		if len(in.ScopeFiles) > 0 {
+			b.WriteString("Focus on these recently changed files (you may read any file for context, but findings must be grounded in this list):\n")
+			for _, f := range in.ScopeFiles {
+				fmt.Fprintf(&b, "- %s\n", f)
+			}
+		} else {
+			b.WriteString("No files changed in this scan window. Only report findings if the learned knowledge above directs you to re-verify something specific; otherwise return an empty findings list.\n")
 		}
 	} else {
 		b.WriteString("Review the entire repository.\n")

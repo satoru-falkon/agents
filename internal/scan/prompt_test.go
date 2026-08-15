@@ -39,3 +39,13 @@ func TestBuildScanPromptFullScopeOmitsFileList(t *testing.T) {
 		t.Error("full scope must instruct whole-tree review")
 	}
 }
+
+func TestBuildScanPromptDiffWithNoFiles(t *testing.T) {
+	p := BuildScanPrompt(PromptInput{Profile: "x", Scope: "diff", MaxFindings: 5})
+	if !strings.Contains(p, "No files changed") {
+		t.Error("diff scope with no files must mention 'No files changed'")
+	}
+	if strings.Contains(p, "entire repository") {
+		t.Error("diff scope with no files must not say 'entire repository'")
+	}
+}
