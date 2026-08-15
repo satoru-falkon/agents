@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -83,7 +84,7 @@ func (s *Store) migrate() error {
 func (s *Store) KVGet(k string) (string, error) {
 	var v string
 	err := s.DB.QueryRow(`SELECT v FROM kv WHERE k = ?`, k).Scan(&v)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	return v, err
