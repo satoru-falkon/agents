@@ -43,10 +43,16 @@ func ParseReport(data []byte) (*AgentReport, error) {
 			return nil, fmt.Errorf("finding %d: severity must be critical|high|medium|low, got %q", i, f.Severity)
 		case f.Category == "":
 			return nil, fmt.Errorf("finding %d: empty category", i)
-		case len(f.Files) == 0 || f.Files[0].Path == "":
+		case len(f.Files) == 0:
 			return nil, fmt.Errorf("finding %d: at least one file with a path required", i)
 		case f.FingerprintHint == "":
 			return nil, fmt.Errorf("finding %d: empty fingerprint_hint", i)
+		}
+		// Validate that all file entries have non-empty paths
+		for j, file := range f.Files {
+			if file.Path == "" {
+				return nil, fmt.Errorf("finding %d: file %d has empty path", i, j)
+			}
 		}
 	}
 	return &r, nil

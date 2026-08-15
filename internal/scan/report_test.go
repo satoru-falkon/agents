@@ -41,3 +41,52 @@ func TestParseReportRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestParseReportMultipleFiles(t *testing.T) {
+	// Test: multiple files where all entries are valid should pass
+	validMultiFiles := `{
+  "findings": [{
+    "title": "Issue in multiple files",
+    "severity": "medium",
+    "category": "test-issue",
+    "files": [
+      {"path": "file1.go", "line": 10},
+      {"path": "file2.go", "line": 20}
+    ],
+    "evidence": "found in both",
+    "recommendation": "fix both",
+    "fingerprint_hint": "multi-file issue"
+  }],
+  "notes": ""
+}`
+	r, err := ParseReport([]byte(validMultiFiles))
+	if err != nil {
+		t.Fatalf("valid multi-file report failed: %v", err)
+	}
+	if len(r.Findings[0].Files) != 2 {
+		t.Fatalf("expected 2 files, got %d", len(r.Findings[0].Files))
+	}
+}
+
+func TestParseReportRejectsEmptyPathInLaterFile(t *testing.T) {
+	// Test: multiple files where a later entry has empty path must reject
+	invalidMultiFiles := `{
+  "findings": [{
+    "title": "Issue in multiple files",
+    "severity": "medium",
+    "category": "test-issue",
+    "files": [
+      {"path": "file1.go", "line": 10},
+      {"path": "", "line": 20}
+    ],
+    "evidence": "found in both",
+    "recommendation": "fix both",
+    "fingerprint_hint": "multi-file issue"
+  }],
+  "notes": ""
+}`
+	_, err := ParseReport([]byte(invalidMultiFiles))
+	if err == nil {
+		t.Fatal("want error for empty path in file entry")
+	}
+}
