@@ -53,6 +53,8 @@ type e2eGH struct {
 	labels  []string
 	created []map[string]any
 	issues  []map[string]any // wire-shape entries served by GET /issues
+
+	failIssuePosts int // number of subsequent issue-creation POSTs to fail with 500
 }
 
 func newE2EGH(t *testing.T) (*github.Client, *e2eGH) {
@@ -74,6 +76,11 @@ func newE2EGH(t *testing.T) (*github.Client, *e2eGH) {
 		json.NewEncoder(w).Encode(b)
 	})
 	mux.HandleFunc("POST /repos/acme/webapp/issues", func(w http.ResponseWriter, r *http.Request) {
+		if f.failIssuePosts > 0 {
+			f.failIssuePosts--
+			w.WriteHeader(500)
+			return
+		}
 		var b map[string]any
 		json.NewDecoder(r.Body).Decode(&b)
 		n := 901 + len(f.created)
@@ -353,6 +360,89 @@ func TestQuietRepoMaintenanceRun(t *testing.T) {
 	}
 	if agentRunCount != 0 {
 		t.Fatalf("agent_runs for maintenance run = %d, want 0", agentRunCount)
+	}
+}
+
+// TestQuietRepoMaintenanceRunPartialOnFilingError covers maintenanceRun's
+// error handling: a RetryPendingFilings failure must degrade the run to
+// "partial", matching Run()'s own anyFailed semantics for filing and
+// retrospective errors in the normal scan path — not silently report "done".
+func TestQuietRepoMaintenanceRunPartialOnFilingError(t *testing.T) {
+	origin := e2eOrigin(t)
+	dir := writeE2EDeployment(t, origin)
+	dep, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	repo, err := gitrepo.Ensure(ctx, origin, filepath.Join(t.TempDir(), "clone"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := testStore(t)
+	gh, fake := newE2EGH(t)
+
+	finding := Finding{
+		Title: "shell injection via os/exec", Severity: "high", Category: "command-injection",
+		Files:           []FileRef{{Path: "main.go", Line: 6}},
+		Evidence:        "run() passes an untrusted string straight into `sh -c`",
+		Recommendation:  "avoid shell interpolation; build argv directly instead of a shell string",
+		FingerprintHint: "shell-injection-run",
+	}
+	report1, _ := json.Marshal(AgentReport{Findings: []Finding{finding},
+		Notes: "searched for other exec.Command call sites; found none"})
+	scanReport1 := "BEGIN_AGENTS_JSON\n" + string(report1) + "\nEND_AGENTS_JSON"
+	retroSkillV1 := "BEGIN_AGENTS_SKILL\n# Security skill\n- watch for shell command construction via sh -c\nEND_AGENTS_SKILL"
+
+	fakeRunner := &runner.Fake{Queue: []string{scanReport1, retroSkillV1}}
+	env := &Env{Dep: dep, Store: st, Repo: repo, GH: gh, Runners: map[string]runner.Runner{"fake": fakeRunner}}
+
+	// Run 1: forced to "diff" scope; first run for this store, no baseline,
+	// falls back to a full scan and files the finding normally.
+	runID1, err := Run(ctx, env, "regular", "diff", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.created) != 1 {
+		t.Fatalf("created issues after run 1 = %d, want 1", len(fake.created))
+	}
+
+	// A stranded pending_file finding, as if an earlier filing attempt failed
+	// (no issue number yet).
+	pending := mkFinding("pending finding", "quiet-repo-partial-hint")
+	pendingFP := fingerprint.Compute("security", pending.Category, pending.Files[0].Path, pending.FingerprintHint)
+	if err := st.InsertFinding(&store.Finding{Fingerprint: pendingFP, Agent: "security",
+		Category: pending.Category, Title: pending.Title, Severity: pending.Severity,
+		FilesJSON: mustJSON(pending.Files), Evidence: pending.Evidence,
+		Recommendation: pending.Recommendation}, runID1); err != nil {
+		t.Fatal(err)
+	}
+
+	// No new commit lands on origin, so run 2 takes the maintenance path.
+	// Force its RetryPendingFilings call to fail: no retro-pending findings
+	// exist, so the runner queue stays empty (no scan, no retrospective).
+	fake.failIssuePosts = 1
+	fakeRunner.Queue = nil
+
+	runID2, err := Run(ctx, env, "regular", "diff", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state2 string
+	if err := st.DB.QueryRow(`SELECT state FROM runs WHERE id = ?`, runID2).Scan(&state2); err != nil {
+		t.Fatal(err)
+	}
+	if state2 != "partial" {
+		t.Fatalf("run 2 state = %q, want partial", state2)
+	}
+
+	got, err := st.GetFinding(pendingFP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.Status != "pending_file" || got.IssueNumber != 0 {
+		t.Fatalf("pending finding after failed retry = %+v, want still pending_file", got)
 	}
 }
 

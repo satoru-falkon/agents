@@ -228,14 +228,19 @@ func Run(ctx context.Context, env *Env, group, scopeOverride, only string) (int6
 // still stranded in pending_file, runs the retrospective for every agent in
 // the group that has retro-pending findings (an empty-notes retrospective,
 // since there's no fresh scan to report notes from), and prunes old runs.
-// No agent_runs rows are created — no agent actually ran. Failures here are
-// logged and treated as non-fatal, matching verdict sync's fail-open
-// posture: a quiet repo has nothing at stake for this run's own success.
+// No agent_runs rows are created — no agent actually ran. A RetryPendingFilings
+// failure or any per-agent Retrospective failure degrades the run to
+// "partial", matching Run()'s own anyFailed handling for the equivalent
+// errors in the normal scan path. A ListRetroPending read failure for one
+// agent is logged and skipped (that agent's retrospective just doesn't run
+// this pass) without failing the run, and prune errors stay non-fatal.
 func maintenanceRun(ctx context.Context, env *Env, runID int64, group string) (int64, error) {
 	cfg := &env.Dep.Config
+	anyFailed := false
 
 	if err := RetryPendingFilings(ctx, env.GH, env.Store, cfg.GitHub.IssueLabels); err != nil {
-		fmt.Fprintf(os.Stderr, "maintenance retry pending filings: %v (continuing)\n", err)
+		fmt.Fprintf(os.Stderr, "maintenance retry pending filings: %v (run degrades to partial)\n", err)
+		anyFailed = true
 	}
 
 	triage := &fallbackRunner{
@@ -258,14 +263,19 @@ func maintenanceRun(ctx context.Context, env *Env, runID int64, group string) (i
 		profile, _ := os.ReadFile(filepath.Join(env.Dep.Dir, a.ProfilePath))
 		if err := Retrospective(ctx, triage, cfg.Triage.Model, env.Store, env.Dep.Dir,
 			a.Name, string(profile), "", cfg.Skills.MaxBytes, cfg.Skills.GitCommit); err != nil {
-			fmt.Fprintf(os.Stderr, "maintenance retrospective %s: %v (continuing)\n", a.Name, err)
+			fmt.Fprintf(os.Stderr, "maintenance retrospective %s: %v (run degrades to partial)\n", a.Name, err)
+			anyFailed = true
 		}
 	}
 
 	if days := cfg.Retention.FinishedRunDays; days > 0 {
 		env.Store.PruneFinishedRuns(days)
 	}
-	env.Store.FinishRun(runID, "done", "")
+	state := "done"
+	if anyFailed {
+		state = "partial"
+	}
+	env.Store.FinishRun(runID, state, "")
 	return runID, nil
 }
 
