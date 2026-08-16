@@ -62,13 +62,29 @@ func (s *Store) LastSuccessfulCommit(group string) (string, error) {
 	return sha, nil
 }
 
+// MarkInterrupted recovers from a crash mid-scan: any run row not yet in a
+// terminal state ('done', 'partial', 'failed') was interrupted, so it's
+// marked failed. It also fails any stray agent_runs rows left in state
+// 'running' by the same crash — CreateAgentRun writes a live row for the
+// duration of an agent's call, so a crash mid-call leaves that row stuck
+// "running" forever unless this cleans it up too. The return value is the
+// number of runs rows affected (not agent_runs), matching callers that
+// report "N interrupted runs recovered".
 func (s *Store) MarkInterrupted() (int64, error) {
 	res, err := s.DB.Exec(`UPDATE runs SET state='failed', error='interrupted', finished_at=?
 		WHERE state NOT IN ('done','partial','failed')`, now())
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if _, err := s.DB.Exec(`UPDATE agent_runs SET state='failed', error='interrupted', finished_at=?
+		WHERE state='running'`, now()); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 func (s *Store) PruneFinishedRuns(days int) (int64, error) {

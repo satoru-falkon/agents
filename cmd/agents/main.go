@@ -10,6 +10,7 @@ import (
 
 	"github.com/satoru-falkon/agents/internal/config"
 	"github.com/satoru-falkon/agents/internal/scan"
+	"github.com/satoru-falkon/agents/internal/sched"
 )
 
 var version = "dev"
@@ -39,6 +40,20 @@ func main() {
 			fatal(fmt.Errorf("run #%d: %w", runID, err))
 		}
 		fmt.Printf("run #%d finished\n", runID)
+	case "serve":
+		fs := flag.NewFlagSet("serve", flag.ExitOnError)
+		dir := fs.String("deployment", "", "deployment directory (required)")
+		fs.Parse(os.Args[2:])
+		dep := mustLoad(*dir)
+		env, closeEnv, err := scan.BuildEnv(ctx, dep)
+		if err != nil {
+			fatal(err)
+		}
+		defer closeEnv()
+		fmt.Printf("agents serve: scheduler running (%d groups), Ctrl-C to stop\n", len(dep.Config.Schedules))
+		if err := sched.New(env).Start(ctx); err != nil {
+			fatal(err)
+		}
 	case "validate":
 		fs := flag.NewFlagSet("validate", flag.ExitOnError)
 		dir := fs.String("deployment", "", "deployment directory (required)")
@@ -69,8 +84,9 @@ func fatal(err error) {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `usage: agents <scan|validate|version> [flags]
+	fmt.Fprintln(os.Stderr, `usage: agents <scan|serve|validate|version> [flags]
   scan     --deployment <dir> [--group g] [--scope diff|full] [--agent name]
+  serve    --deployment <dir>
   validate --deployment <dir>
   version`)
 	os.Exit(2)

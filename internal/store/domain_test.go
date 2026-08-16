@@ -49,6 +49,29 @@ func TestMarkInterrupted(t *testing.T) {
 	}
 }
 
+func TestMarkInterruptedFailsStrayAgentRuns(t *testing.T) {
+	s := openTest(t)
+	run, _ := s.CreateRun("regular", "full")
+	ar, err := s.CreateAgentRun(run, "security", "planned-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.MarkInterrupted()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("n = %d, want 1 (agent_runs must not be counted in the return value)", n)
+	}
+	var state, errMsg string
+	if err := s.DB.QueryRow(`SELECT state, error FROM agent_runs WHERE id = ?`, ar).Scan(&state, &errMsg); err != nil {
+		t.Fatal(err)
+	}
+	if state != "failed" || errMsg != "interrupted" {
+		t.Fatalf("agent_run after MarkInterrupted = state=%q error=%q, want failed/interrupted", state, errMsg)
+	}
+}
+
 func TestFindingLifecycle(t *testing.T) {
 	s := openTest(t)
 	run, _ := s.CreateRun("regular", "full")
