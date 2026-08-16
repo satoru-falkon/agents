@@ -6,11 +6,15 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/satoru-falkon/agents/internal/config"
+	"github.com/satoru-falkon/agents/internal/dash"
 	"github.com/satoru-falkon/agents/internal/scan"
 	"github.com/satoru-falkon/agents/internal/sched"
+	"github.com/satoru-falkon/agents/internal/store"
+	"golang.org/x/term"
 )
 
 var version = "dev"
@@ -60,6 +64,58 @@ func main() {
 		fs.Parse(os.Args[2:])
 		mustLoad(*dir)
 		fmt.Println("configuration valid")
+	case "admin":
+		if len(os.Args) < 3 || os.Args[2] != "create" {
+			usage()
+		}
+		fs := flag.NewFlagSet("admin create", flag.ExitOnError)
+		dir := fs.String("deployment", "", "deployment directory (required)")
+		fs.Parse(os.Args[3:])
+		if fs.NArg() < 1 {
+			fatal(fmt.Errorf("admin create requires a username argument"))
+		}
+		username := fs.Arg(0)
+		if username == "" {
+			fatal(fmt.Errorf("username must not be empty"))
+		}
+		if *dir == "" {
+			fatal(fmt.Errorf("--deployment is required"))
+		}
+		// Get password from env or prompt
+		pw := os.Getenv("AGENTS_ADMIN_PASSWORD")
+		if pw == "" {
+			// Prompt if stdin is a terminal
+			if !term.IsTerminal(int(os.Stdin.Fd())) {
+				fatal(fmt.Errorf("AGENTS_ADMIN_PASSWORD not set and stdin is not a terminal"))
+			}
+			fmt.Print("Password: ")
+			pwBytes, err := term.ReadPassword(int(os.Stdin.Fd()))
+			if err != nil {
+				fatal(err)
+			}
+			fmt.Println() // newline after password prompt
+			pw = string(pwBytes)
+		}
+		// Validate password length
+		if len(pw) < 12 {
+			fatal(fmt.Errorf("password must be at least 12 characters"))
+		}
+		// Hash password
+		pwHash, err := dash.HashPassword(pw)
+		if err != nil {
+			fatal(err)
+		}
+		// Open store
+		st, err := store.Open(filepath.Join(*dir, "var", "agents.sqlite"))
+		if err != nil {
+			fatal(err)
+		}
+		defer st.Close()
+		// Create admin
+		if err := st.CreateAdmin(username, pwHash); err != nil {
+			fatal(err)
+		}
+		fmt.Printf("administrator %q created\n", username)
 	case "version":
 		fmt.Println(version)
 	default:
@@ -84,10 +140,11 @@ func fatal(err error) {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `usage: agents <scan|serve|validate|version> [flags]
+	fmt.Fprintln(os.Stderr, `usage: agents <scan|serve|validate|admin|version> [flags]
   scan     --deployment <dir> [--group g] [--scope diff|full] [--agent name]
   serve    --deployment <dir>
   validate --deployment <dir>
-  version`)
+	  admin    create <username> --deployment <dir>
+	  version`)
 	os.Exit(2)
 }
