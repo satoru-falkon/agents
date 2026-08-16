@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sign in — agents</title>
+</head>
+<body>
+  <main class="login">
+    <h1>agents dashboard</h1>
+    {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+    <form method="POST" action="/login">
+      <label for="username">Username</label>
+      <input id="username" type="text" name="username" autocomplete="username" autofocus required>
+
+      <label for="password">Password</label>
+      <input id="password" type="password" name="password" autocomplete="current-password" required>
+
+      <button type="submit">Sign in</button>
+    </form>
+  </main>
+</body>
+</html>
