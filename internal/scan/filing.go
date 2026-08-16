@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -46,10 +47,13 @@ func FileDecisions(ctx context.Context, gh *github.Client, st *store.Store, base
 	for _, d := range decisions {
 		switch d.Action {
 		case "file":
-			record(st.InsertFinding(&store.Finding{Fingerprint: d.Fingerprint, Agent: agent,
+			if err := st.InsertFinding(&store.Finding{Fingerprint: d.Fingerprint, Agent: agent,
 				Category: d.Finding.Category, Title: d.Finding.Title, Severity: d.Finding.Severity,
 				FilesJSON: mustJSON(d.Finding.Files), Evidence: d.Finding.Evidence,
-				Recommendation: d.Finding.Recommendation}, runID))
+				Recommendation: d.Finding.Recommendation}, runID); err != nil {
+				record(err)
+				continue // no local row for this finding; never create an untracked GitHub issue
+			}
 			labels := append(append([]string{}, baseLabels...), "agent:"+agent, "severity:"+d.Finding.Severity)
 			if err := gh.EnsureLabels(ctx, labels); err != nil {
 				record(err)
@@ -101,9 +105,14 @@ func FileDecisions(ctx context.Context, gh *github.Client, st *store.Store, base
 			record(err)
 			continue
 		}
+		// The original run's runner/model are gone by retry time; attribute the
+		// filing to the current run doing the work, which is the honest record.
+		var files []FileRef
+		_ = json.Unmarshal([]byte(p.FilesJSON), &files) // best-effort; proceed with empty Files on failure
+		rf := Finding{Title: p.Title, Severity: p.Severity, Category: p.Category,
+			Files: files, Evidence: p.Evidence, Recommendation: p.Recommendation}
 		n, err := gh.CreateIssue(ctx, p.Title,
-			"### Evidence\n\n"+p.Evidence+"\n\n### Recommendation\n\n"+p.Recommendation+
-				"\n\n---\n<!-- agents-fingerprint: "+p.Fingerprint+" -->\n", labels)
+			IssueBody(rf, p.Fingerprint, agent, runnerName, model, runID), labels)
 		if err != nil {
 			record(err)
 			continue
