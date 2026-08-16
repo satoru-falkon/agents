@@ -106,9 +106,9 @@ func (s *Sched) Trigger(group, scope string) error {
 	s.active = true
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
+	s.wg.Add(1)
 	s.mu.Unlock()
 
-	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer func() {

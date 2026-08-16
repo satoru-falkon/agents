@@ -71,8 +71,15 @@ func (s *Store) LastSuccessfulCommit(group string) (string, error) {
 // number of runs rows affected (not agent_runs), matching callers that
 // report "N interrupted runs recovered".
 func (s *Store) MarkInterrupted() (int64, error) {
-	res, err := s.DB.Exec(`UPDATE runs SET state='failed', error='interrupted', finished_at=?
-		WHERE state NOT IN ('done','partial','failed')`, now())
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() // no-op once Commit succeeds
+
+	ts := now()
+	res, err := tx.Exec(`UPDATE runs SET state='failed', error='interrupted', finished_at=?
+		WHERE state NOT IN ('done','partial','failed')`, ts)
 	if err != nil {
 		return 0, err
 	}
@@ -80,8 +87,11 @@ func (s *Store) MarkInterrupted() (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if _, err := s.DB.Exec(`UPDATE agent_runs SET state='failed', error='interrupted', finished_at=?
-		WHERE state='running'`, now()); err != nil {
+	if _, err := tx.Exec(`UPDATE agent_runs SET state='failed', error='interrupted', finished_at=?
+		WHERE state='running'`, ts); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 	return n, nil
