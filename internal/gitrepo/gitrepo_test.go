@@ -51,7 +51,7 @@ func TestEnsureSnapshotChangedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snap, err := r.Snapshot(ctx, "main")
+	snap, err := r.Snapshot(ctx, "main", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,11 +79,72 @@ func TestSnapshotRemoveCleans(t *testing.T) {
 	origin, _, _ := makeOrigin(t)
 	ctx := context.Background()
 	r, _ := Ensure(ctx, origin, filepath.Join(t.TempDir(), "clone"))
-	snap, _ := r.Snapshot(ctx, "main")
+	snap, _ := r.Snapshot(ctx, "main", true)
 	if err := snap.Remove(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(snap.Dir); !os.IsNotExist(err) {
 		t.Fatal("worktree dir still exists")
+	}
+}
+
+func TestOpenExistingClone(t *testing.T) {
+	origin, _, second := makeOrigin(t)
+	ctx := context.Background()
+	cloneDir := filepath.Join(t.TempDir(), "clone")
+	if _, err := Ensure(ctx, origin, cloneDir); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := Open(cloneDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := r.Snapshot(ctx, "main", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Remove()
+	if snap.SHA != second {
+		t.Fatalf("snapshot SHA = %s, want %s", snap.SHA, second)
+	}
+
+	if _, err := Open(t.TempDir()); err == nil {
+		t.Fatal("expected error opening dir without .git")
+	}
+}
+
+func TestSnapshotLocalRefFallback(t *testing.T) {
+	dir := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return string(out)
+	}
+	run("init", "-b", "main")
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one"), 0o644)
+	run("add", ".")
+	run("commit", "-m", "c1")
+	head := firstLine(run("rev-parse", "HEAD"))
+
+	ctx := context.Background()
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := r.Snapshot(ctx, "main", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Remove()
+	if snap.SHA != head {
+		t.Fatalf("snapshot SHA = %s, want %s", snap.SHA, head)
 	}
 }

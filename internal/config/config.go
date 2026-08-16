@@ -34,8 +34,15 @@ type Config struct {
 type RepoConfig struct {
 	GitHub     string `json:"github"`
 	CloneURL   string `json:"clone_url"`
+	Path       string `json:"path"`
 	BaseBranch string `json:"base_branch"`
+	Fetch      *bool  `json:"fetch"`
 }
+
+// FetchEnabled reports whether the engine should fetch from origin before
+// snapshotting. Absent (nil) defaults to true.
+func (r RepoConfig) FetchEnabled() bool { return r.Fetch == nil || *r.Fetch }
+
 type GitHubConfig struct {
 	TokenEnv            string   `json:"token_env"`
 	IssueLabels         []string `json:"issue_labels"`
@@ -48,10 +55,14 @@ type Defaults struct {
 	Runner         string `json:"runner"`
 	Model          string `json:"model"`
 	TimeoutMinutes int    `json:"timeout_minutes"`
+	FallbackRunner string `json:"fallback_runner"`
+	FallbackModel  string `json:"fallback_model"`
 }
 type Triage struct {
-	Runner string `json:"runner"`
-	Model  string `json:"model"`
+	Runner         string `json:"runner"`
+	Model          string `json:"model"`
+	FallbackRunner string `json:"fallback_runner"`
+	FallbackModel  string `json:"fallback_model"`
 }
 type Agent struct {
 	Name           string `json:"name"`
@@ -60,6 +71,8 @@ type Agent struct {
 	Model          string `json:"model"`
 	TimeoutMinutes int    `json:"timeout_minutes"`
 	ScheduleGroup  string `json:"schedule_group"`
+	FallbackRunner string `json:"fallback_runner"`
+	FallbackModel  string `json:"fallback_model"`
 }
 type Schedule struct {
 	Cron  string `json:"cron"`
@@ -85,12 +98,14 @@ type RetentionConfig struct {
 }
 
 type ResolvedAgent struct {
-	Name        string
-	ProfilePath string
-	Runner      string
-	Model       string
-	Group       string
-	Timeout     time.Duration
+	Name           string
+	ProfilePath    string
+	Runner         string
+	Model          string
+	Group          string
+	Timeout        time.Duration
+	FallbackRunner string
+	FallbackModel  string
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
@@ -116,6 +131,9 @@ func Load(dir string) (*Deployment, error) {
 func (c *Config) Validate(dir string) error {
 	if !repoRe.MatchString(c.Repo.GitHub) {
 		return fmt.Errorf("repo.github must be owner/name, got %q", c.Repo.GitHub)
+	}
+	if c.Repo.Path == "" && c.Repo.CloneURL == "" {
+		return fmt.Errorf("repo.path or repo.clone_url must be set")
 	}
 	if c.Repo.BaseBranch == "" {
 		c.Repo.BaseBranch = "main"
@@ -148,6 +166,17 @@ func (c *Config) Validate(dir string) error {
 		if _, ok := c.Runners[r]; !ok {
 			return fmt.Errorf("agent %q: unknown runner %q", a.Name, r)
 		}
+		fr := a.FallbackRunner
+		if fr == "" {
+			fr = c.Defaults.FallbackRunner
+		}
+		fm := a.FallbackModel
+		if fm == "" {
+			fm = c.Defaults.FallbackModel
+		}
+		if err := c.checkFallback(fmt.Sprintf("agent %q", a.Name), fr, fm); err != nil {
+			return err
+		}
 	}
 	for name, s := range c.Schedules {
 		if _, err := cron.ParseStandard(s.Cron); err != nil {
@@ -160,6 +189,28 @@ func (c *Config) Validate(dir string) error {
 	if _, ok := c.Runners[c.Triage.Runner]; !ok {
 		return fmt.Errorf("triage: unknown runner %q", c.Triage.Runner)
 	}
+	if err := c.checkFallback("defaults", c.Defaults.FallbackRunner, c.Defaults.FallbackModel); err != nil {
+		return err
+	}
+	if err := c.checkFallback("triage", c.Triage.FallbackRunner, c.Triage.FallbackModel); err != nil {
+		return err
+	}
+	return nil
+}
+
+// checkFallback validates a resolved fallback_runner/fallback_model pair for
+// the given context (e.g. "defaults", "triage", or `agent "name"`). An empty
+// fallback_runner means no fallback is configured, which is always valid.
+func (c *Config) checkFallback(context, runner, model string) error {
+	if runner == "" {
+		return nil
+	}
+	if _, ok := c.Runners[runner]; !ok {
+		return fmt.Errorf("%s: unknown fallback_runner %q", context, runner)
+	}
+	if model == "" {
+		return fmt.Errorf("%s: fallback_runner %q set but fallback_model missing", context, runner)
+	}
 	return nil
 }
 
@@ -168,7 +219,8 @@ func (c *Config) ResolvedAgents() []ResolvedAgent {
 	for _, a := range c.Agents {
 		r := ResolvedAgent{Name: a.Name, ProfilePath: a.Profile, Runner: a.Runner,
 			Model: a.Model, Group: a.ScheduleGroup,
-			Timeout: time.Duration(a.TimeoutMinutes) * time.Minute}
+			Timeout:        time.Duration(a.TimeoutMinutes) * time.Minute,
+			FallbackRunner: a.FallbackRunner, FallbackModel: a.FallbackModel}
 		if r.Runner == "" {
 			r.Runner = c.Defaults.Runner
 		}
@@ -177,6 +229,12 @@ func (c *Config) ResolvedAgents() []ResolvedAgent {
 		}
 		if r.Timeout == 0 {
 			r.Timeout = time.Duration(c.Defaults.TimeoutMinutes) * time.Minute
+		}
+		if r.FallbackRunner == "" {
+			r.FallbackRunner = c.Defaults.FallbackRunner
+		}
+		if r.FallbackModel == "" {
+			r.FallbackModel = c.Defaults.FallbackModel
 		}
 		out = append(out, r)
 	}

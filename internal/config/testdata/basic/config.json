@@ -2,7 +2,7 @@
   "repo": { "github": "acme/webapp", "clone_url": "https://github.com/acme/webapp.git", "base_branch": "main" },
   "github": { "token_env": "AGENTS_GITHUB_TOKEN", "issue_labels": ["agent-scan"], "sync_interval_minutes": 15 },
   "runners": { "opencode": { "command": "opencode" }, "claude": { "command": "claude" } },
-  "defaults": { "runner": "opencode", "model": "provider/cheap-model", "timeout_minutes": 20 },
+  "defaults": { "runner": "opencode", "model": "provider/cheap-model", "timeout_minutes": 20, "fallback_runner": "claude", "fallback_model": "provider/fallback-model" },
   "triage": { "runner": "opencode", "model": "provider/strong-model" },
   "agents": [
     { "name": "security", "profile": "agents/security.md", "schedule_group": "regular" }

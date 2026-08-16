@@ -86,3 +86,76 @@ func TestValidateBadCron(t *testing.T) {
 		t.Fatalf("want cron error, got %v", err)
 	}
 }
+
+func TestFallbackResolution(t *testing.T) {
+	dir := t.TempDir()
+	copyDir(t, filepath.Join("testdata", "basic"), dir)
+
+	d, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := d.Config.ResolvedAgents()
+	if agents[0].FallbackRunner != "claude" || agents[0].FallbackModel != "provider/fallback-model" {
+		t.Fatalf("fallback not resolved from defaults: %+v", agents[0])
+	}
+
+	// Agent-level override wins.
+	rewrite(t, filepath.Join(dir, "config.json"),
+		`{ "name": "security", "profile": "agents/security.md", "schedule_group": "regular" }`,
+		`{ "name": "security", "profile": "agents/security.md", "schedule_group": "regular", "fallback_runner": "opencode", "fallback_model": "provider/other" }`)
+	d2, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents2 := d2.Config.ResolvedAgents()
+	if agents2[0].FallbackRunner != "opencode" || agents2[0].FallbackModel != "provider/other" {
+		t.Fatalf("agent-level fallback override not applied: %+v", agents2[0])
+	}
+}
+
+func TestValidateFallbackRunnerUnknown(t *testing.T) {
+	dir := t.TempDir()
+	copyDir(t, filepath.Join("testdata", "basic"), dir)
+	rewrite(t, filepath.Join(dir, "config.json"), `"fallback_runner": "claude"`, `"fallback_runner": "ghost"`)
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "fallback") {
+		t.Fatalf("want fallback runner error, got %v", err)
+	}
+}
+
+func TestValidateFallbackModelRequired(t *testing.T) {
+	dir := t.TempDir()
+	copyDir(t, filepath.Join("testdata", "basic"), dir)
+	rewrite(t, filepath.Join(dir, "config.json"), `"fallback_model": "provider/fallback-model"`, `"fallback_model": ""`)
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "fallback_model") {
+		t.Fatalf("want fallback_model error, got %v", err)
+	}
+}
+
+func TestValidateRepoPathOrCloneURL(t *testing.T) {
+	dir := t.TempDir()
+	copyDir(t, filepath.Join("testdata", "basic"), dir)
+	rewrite(t, filepath.Join(dir, "config.json"), `"clone_url": "https://github.com/acme/webapp.git", `, "")
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "repo.path or repo.clone_url") {
+		t.Fatalf("want repo.path or repo.clone_url error, got %v", err)
+	}
+
+	dir2 := t.TempDir()
+	copyDir(t, filepath.Join("testdata", "basic"), dir2)
+	rewrite(t, filepath.Join(dir2, "config.json"), `"clone_url": "https://github.com/acme/webapp.git"`, `"path": "/some/repo"`)
+	if _, err := Load(dir2); err != nil {
+		t.Fatalf("expected load to succeed with repo.path set, got %v", err)
+	}
+}
+
+func TestFetchEnabledDefault(t *testing.T) {
+	var r RepoConfig
+	if !r.FetchEnabled() {
+		t.Fatal("expected FetchEnabled() true when fetch is absent")
+	}
+	f := false
+	r.Fetch = &f
+	if r.FetchEnabled() {
+		t.Fatal("expected FetchEnabled() false when fetch is false")
+	}
+}

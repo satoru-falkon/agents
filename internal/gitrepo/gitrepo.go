@@ -39,19 +39,38 @@ func Ensure(ctx context.Context, cloneURL, dir string) (*Repo, error) {
 	return &Repo{dir}, nil
 }
 
+// Open uses an existing clone at dir without performing any network
+// operations. It errors if dir does not look like a git repo (no .git).
+func Open(dir string) (*Repo, error) {
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+		return nil, fmt.Errorf("open %s: not a git repository: %w", dir, err)
+	}
+	return &Repo{dir}, nil
+}
+
 type Snapshot struct {
 	Dir  string
 	SHA  string
 	repo *Repo
 }
 
-func (r *Repo) Snapshot(ctx context.Context, baseBranch string) (*Snapshot, error) {
-	if _, err := git(ctx, r.dir, "fetch", "origin", "--prune"); err != nil {
-		return nil, err
+// Snapshot resolves baseBranch to a SHA and checks out a detached worktree
+// at that SHA. When fetch is true, it fetches origin --prune first. Ref
+// resolution tries the remote-tracking ref (origin/<baseBranch>) first and
+// falls back to the local branch ref, so it also works against mounted
+// clones that have no remote-tracking refs.
+func (r *Repo) Snapshot(ctx context.Context, baseBranch string, fetch bool) (*Snapshot, error) {
+	if fetch {
+		if _, err := git(ctx, r.dir, "fetch", "origin", "--prune"); err != nil {
+			return nil, err
+		}
 	}
 	sha, err := git(ctx, r.dir, "rev-parse", "origin/"+baseBranch)
 	if err != nil {
-		return nil, err
+		sha, err = git(ctx, r.dir, "rev-parse", baseBranch)
+		if err != nil {
+			return nil, err
+		}
 	}
 	wt, err := os.MkdirTemp("", "agents-snapshot-*")
 	if err != nil {
