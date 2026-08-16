@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Run #{{.Run.ID}} — agents</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+{{template "nav" .}}
+<main>
+  <p><a href="/">&larr; all runs</a></p>
+  <h1>Run #{{.Run.ID}}</h1>
+  <dl class="fields">
+    <dt>Group</dt><dd>{{.Run.Group}}</dd>
+    <dt>Scope</dt><dd>{{.Run.Scope}}</dd>
+    <dt>Commit</dt><dd>{{if .Run.CommitSHA}}{{.Run.CommitSHA}}{{else}}<em>none</em>{{end}}</dd>
+    <dt>State</dt><dd><span class="chip chip-{{.Run.State}}">{{.Run.State}}</span></dd>
+    <dt>Started</dt><dd>{{.Run.StartedAt}}</dd>
+    <dt>Finished</dt><dd>{{if .Run.FinishedAt}}{{.Run.FinishedAt}}{{else}}<em>running</em>{{end}}</dd>
+    <dt>Error</dt><dd>{{if .Run.Error}}<pre>{{.Run.Error}}</pre>{{else}}<em>none</em>{{end}}</dd>
+  </dl>
+
+  {{if .Run.Warnings}}
+  <h2>Warnings</h2>
+  <pre class="warnings">{{.Run.Warnings}}</pre>
+  {{end}}
+
+  <h2>Agent runs</h2>
+  <table>
+    <thead>
+      <tr><th>Agent</th><th>State</th><th>Model</th><th>Findings</th><th>Notes</th><th>Error</th></tr>
+    </thead>
+    <tbody>
+      {{range .AgentRuns}}
+      <tr>
+        <td>{{.Agent}}</td>
+        <td><span class="chip chip-{{.State}}">{{.State}}</span></td>
+        <td>{{.Model}}</td>
+        <td>{{.FindingsCount}}</td>
+        <td>{{if .Notes}}<pre>{{.Notes}}</pre>{{else}}<em>none</em>{{end}}</td>
+        <td>{{if .Error}}<pre>{{.Error}}</pre>{{else}}<em>none</em>{{end}}</td>
+      </tr>
+      {{else}}
+      <tr><td colspan="6"><em>no agent runs recorded</em></td></tr>
+      {{end}}
+    </tbody>
+  </table>
+
+  <h2>Findings filed in this run</h2>
+  <table>
+    <thead>
+      <tr><th>Title</th><th>Agent</th><th>Severity</th><th>Status</th><th>Issue</th></tr>
+    </thead>
+    <tbody>
+      {{range .Findings}}
+      <tr>
+        <td>{{.Title}}</td>
+        <td>{{.Agent}}</td>
+        <td>{{.Severity}}</td>
+        <td>{{.Status}}</td>
+        <td>{{if .IssueURL}}<a href="{{.IssueURL}}">#{{.IssueNumber}}</a>{{else}}<em>none</em>{{end}}</td>
+      </tr>
+      {{else}}
+      <tr><td colspan="5"><em>no findings from this run</em></td></tr>
+      {{end}}
+    </tbody>
+  </table>
+</main>
+</body>
+</html>

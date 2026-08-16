@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Findings — agents</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+{{template "nav" .}}
+<main>
+  <h1>Findings</h1>
+  <form method="GET" action="/findings" class="filters">
+    <label for="status">Status</label>
+    <select id="status" name="status">
+      <option value="" {{if eq .StatusFilter ""}}selected{{end}}>all</option>
+      {{$sel := .StatusFilter}}
+      {{range .Statuses}}
+      <option value="{{.}}" {{if eq $sel .}}selected{{end}}>{{.}}</option>
+      {{end}}
+    </select>
+
+    <label for="agent">Agent</label>
+    <select id="agent" name="agent">
+      <option value="" {{if eq .AgentFilter ""}}selected{{end}}>all</option>
+      {{$aSel := .AgentFilter}}
+      {{range .Agents}}
+      <option value="{{.}}" {{if eq $aSel .}}selected{{end}}>{{.}}</option>
+      {{end}}
+    </select>
+
+    <button type="submit">Filter</button>
+  </form>
+
+  <table>
+    <thead>
+      <tr><th>Title</th><th>Agent</th><th>Category</th><th>Severity</th><th>Status</th><th>Issue</th></tr>
+    </thead>
+    <tbody>
+      {{range .Findings}}
+      <tr>
+        <td>{{.Title}}</td>
+        <td>{{.Agent}}</td>
+        <td>{{.Category}}</td>
+        <td>{{.Severity}}</td>
+        <td><span class="chip chip-{{.Status}}">{{.Status}}</span></td>
+        <td>{{if .IssueURL}}<a href="{{.IssueURL}}">#{{.IssueNumber}}</a>{{else}}<em>none</em>{{end}}</td>
+      </tr>
+      {{else}}
+      <tr><td colspan="6"><em>no findings match this filter</em></td></tr>
+      {{end}}
+    </tbody>
+  </table>
+</main>
+</body>
+</html>

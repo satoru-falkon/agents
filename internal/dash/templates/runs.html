@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Runs — agents</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+{{template "nav" .}}
+<main>
+  <h1>Runs</h1>
+  <table>
+    <thead>
+      <tr>
+        <th>ID</th><th>Group</th><th>Scope</th><th>State</th>
+        <th>Started</th><th>Finished</th><th>Warnings</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Runs}}
+      <tr>
+        <td><a href="/runs/{{.ID}}">#{{.ID}}</a></td>
+        <td>{{.Group}}</td>
+        <td>{{.Scope}}</td>
+        <td><span class="chip chip-{{.State}}">{{.State}}</span></td>
+        <td>{{.StartedAt}}</td>
+        <td>{{if .FinishedAt}}{{.FinishedAt}}{{else}}<em>running</em>{{end}}</td>
+        <td>{{if .Warnings}}<span class="badge badge-warn">warnings</span>{{end}}</td>
+      </tr>
+      {{else}}
+      <tr><td colspan="7"><em>no runs yet</em></td></tr>
+      {{end}}
+    </tbody>
+  </table>
+</main>
+</body>
+</html>

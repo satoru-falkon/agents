@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{.Agent}} skill — agents</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+{{template "nav" .}}
+<main>
+  <p><a href="/skills">&larr; all skills</a></p>
+  <h1>{{.Agent}}</h1>
+
+  <h2>Latest (r{{.Latest.Revision}})</h2>
+  <pre class="skill-content">{{.Latest.Content}}</pre>
+
+  <h2>Revisions</h2>
+  <table>
+    <thead><tr><th>Revision</th><th>Trigger</th><th>Created</th><th>Diff</th></tr></thead>
+    <tbody>
+      {{range .Revisions}}
+      <tr>
+        <td>r{{.Revision}}</td>
+        <td>{{.Trigger}}</td>
+        <td>{{.CreatedAt}}</td>
+        <td>
+          {{if .Diff}}
+          <details>
+            <summary>show diff</summary>
+            <pre>{{.Diff}}</pre>
+          </details>
+          {{else}}<em>none</em>{{end}}
+        </td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+</main>
+</body>
+</html>

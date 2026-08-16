@@ -1,0 +1,30 @@
+{{/* base.html holds the chrome shared by every authenticated page: the
+     top nav (links to all sections) and the logout form. Each page template
+     is its own full document (see runs.html etc.) and pulls this in with
+     {{template "nav" .}} — Go's html/template silently lets the *last*
+     parsed file win when two files {{define}} the same name into one
+     shared template set (as loadTemplates does for templates/*.html), so a
+     `{{block "content"}}` override shared across many page files would
+     collide across pages. Naming each page's own template after its
+     filename (the default when a file has no top-level {{define}}) and
+     factoring only the truly shared chrome into a distinctly-named partial
+     avoids that collision entirely. */}}
+{{define "nav"}}
+<header class="nav">
+  <a class="brand" href="/">agents</a>
+  <nav>
+    <a href="/">Runs</a>
+    <a href="/findings">Findings</a>
+    <a href="/skills">Skills</a>
+    <a href="/config">Config</a>
+    <a href="/audit">Audit</a>
+  </nav>
+  <div class="nav-right">
+    {{if .Paused}}<span class="badge badge-paused">scheduler paused</span>{{end}}
+    <form method="POST" action="/logout" class="logout-form">
+      <input type="hidden" name="csrf" value="{{.CSRFToken}}">
+      <button type="submit">Log out</button>
+    </form>
+  </div>
+</header>
+{{end}}

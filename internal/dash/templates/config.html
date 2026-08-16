@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Config — agents</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+{{template "nav" .}}
+<main>
+  <h1>Configuration</h1>
+  <p><em>Read-only. Secret values (e.g. the GitHub token) are never rendered — only the environment variable name they're read from.</em></p>
+  <pre class="config-json">{{.JSON}}</pre>
+</main>
+</body>
+</html>

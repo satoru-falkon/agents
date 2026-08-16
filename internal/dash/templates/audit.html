@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Audit — agents</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+{{template "nav" .}}
+<main>
+  <h1>Audit log</h1>
+  <table>
+    <thead><tr><th>When</th><th>Admin</th><th>Action</th><th>Detail</th></tr></thead>
+    <tbody>
+      {{range .Entries}}
+      <tr>
+        <td>{{.CreatedAt}}</td>
+        <td>{{.Admin}}</td>
+        <td>{{.Action}}</td>
+        <td>{{.Detail}}</td>
+      </tr>
+      {{else}}
+      <tr><td colspan="4"><em>no audit entries yet</em></td></tr>
+      {{end}}
+    </tbody>
+  </table>
+</main>
+</body>
+</html>

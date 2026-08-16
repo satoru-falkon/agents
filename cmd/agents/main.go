@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/satoru-falkon/agents/internal/config"
@@ -55,9 +56,41 @@ func main() {
 			fatal(err)
 		}
 		defer closeEnv()
-		fmt.Printf("agents serve: scheduler running (%d groups), Ctrl-C to stop\n", len(dep.Config.Schedules))
-		if err := sched.New(env).Start(ctx); err != nil {
+
+		sc := sched.New(env)
+		srv, err := dash.New(env.Store, dep, sc)
+		if err != nil {
 			fatal(err)
+		}
+
+		var wg sync.WaitGroup
+		errCh := make(chan error, 2)
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := sc.Start(ctx); err != nil {
+				errCh <- fmt.Errorf("scheduler: %w", err)
+			}
+		}()
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := srv.ListenAndServe(ctx); err != nil {
+				errCh <- fmt.Errorf("dashboard: %w", err)
+			}
+		}()
+
+		fmt.Printf("agents serve: scheduler running (%d groups), dashboard on http://%s:%d, Ctrl-C to stop\n",
+			len(dep.Config.Schedules), dep.Config.Dashboard.Host, dep.Config.Dashboard.Port)
+
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			if err != nil {
+				fatal(err)
+			}
 		}
 	case "validate":
 		fs := flag.NewFlagSet("validate", flag.ExitOnError)

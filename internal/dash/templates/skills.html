@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Skills — agents</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+{{template "nav" .}}
+<main>
+  <h1>Skills</h1>
+  <table>
+    <thead><tr><th>Agent</th><th>Revisions</th></tr></thead>
+    <tbody>
+      {{range .Agents}}
+      <tr>
+        <td><a href="/skills/{{.Agent}}">{{.Agent}}</a></td>
+        <td>{{.Count}}</td>
+      </tr>
+      {{else}}
+      <tr><td colspan="2"><em>no skill revisions recorded yet</em></td></tr>
+      {{end}}
+    </tbody>
+  </table>
+</main>
+</body>
+</html>
