@@ -39,10 +39,14 @@ func Dedup(ctx context.Context, st *store.Store, triage runner.Runner, triageMod
 		case existing.Status == "fixed":
 			d.Action = "regression"
 			d.IssueNumber = existing.IssueNumber
-			st.TouchFinding(fp, runID)
+			if err := st.TouchFinding(fp, runID); err != nil {
+				return nil, fmt.Errorf("dedup touch regression %s: %w", fp, err)
+			}
 		default: // filed, false_positive, duplicate, suppressed, pending_file
 			d.Action = "skip"
-			st.TouchFinding(fp, runID)
+			if err := st.TouchFinding(fp, runID); err != nil {
+				return nil, fmt.Errorf("dedup touch existing %s: %w", fp, err)
+			}
 		}
 		decisions = append(decisions, d)
 	}
@@ -60,18 +64,22 @@ func Dedup(ctx context.Context, st *store.Store, triage runner.Runner, triageMod
 
 	dupOf, err := nearDuplicates(ctx, triage, triageModel, decisions, candidates, open)
 	if err != nil {
-		// Fail open: better a duplicate issue than a silently dropped finding.
+		// Fail open: unable to triage, file as new to avoid losing findings.
 		return decisions, nil
 	}
 	for idx, issue := range dupOf {
 		d := &decisions[idx]
 		d.Action = "skip"
-		st.InsertFinding(&store.Finding{Fingerprint: d.Fingerprint, Agent: agent,
+		d.IssueNumber = issue
+		if err := st.InsertFinding(&store.Finding{Fingerprint: d.Fingerprint, Agent: agent,
 			Category: d.Finding.Category, Title: d.Finding.Title, Severity: d.Finding.Severity,
 			FilesJSON: mustJSON(d.Finding.Files), Evidence: d.Finding.Evidence,
-			Recommendation: d.Finding.Recommendation}, runID)
-		st.SetFindingStatus(d.Fingerprint, "duplicate", "triage")
-		_ = issue
+			Recommendation: d.Finding.Recommendation}, runID); err != nil {
+			return nil, fmt.Errorf("dedup insert duplicate %s: %w", d.Fingerprint, err)
+		}
+		if err := st.SetFindingStatus(d.Fingerprint, "duplicate", "triage"); err != nil {
+			return nil, fmt.Errorf("dedup status duplicate %s: %w", d.Fingerprint, err)
+		}
 	}
 	return decisions, nil
 }

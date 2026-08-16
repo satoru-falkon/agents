@@ -108,6 +108,9 @@ func TestDedupNearDuplicateViaTriage(t *testing.T) {
 	if dec[0].Action != "skip" {
 		t.Fatalf("near-dup not skipped: %+v", dec[0])
 	}
+	if dec[0].IssueNumber != 30 {
+		t.Fatalf("decision IssueNumber not set to duplicate target: %+v", dec[0])
+	}
 	// duplicate recorded in store
 	got, _ := s.GetFinding(dec[0].Fingerprint)
 	if got == nil || got.Status != "duplicate" {
