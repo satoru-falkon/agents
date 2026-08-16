@@ -81,6 +81,11 @@ problem is never filed twice. What happens next depends on how you close it:
   regression instead of filing a new one.
 - Reopen a closed issue: the finding goes back to being actively tracked.
 
+Skill file rewrites are only committed automatically if you set
+`skills.git_commit` to `true`; leave it `false` (the default) unless your
+deployment directory is itself a git repository, since the commit will fail
+otherwise.
+
 ## Design
 
 See [`docs/specs/2026-08-15-scanner-engine-design.md`](docs/specs/2026-08-15-scanner-engine-design.md)

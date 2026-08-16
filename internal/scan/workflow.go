@@ -132,6 +132,10 @@ func Run(ctx context.Context, env *Env, group, scopeOverride, only string) (int6
 		}
 		if last == "" || last == snap.SHA {
 			if last == snap.SHA {
+				// Nothing changed since last scan. Note: this also defers any
+				// pending_file retries (e.g. a filing that failed and needs a
+				// retry) until the next commit lands on a quiet repo — an
+				// accepted deferral, not a bug.
 				env.Store.FinishRun(runID, "done", "")
 				return runID, nil // nothing changed since last scan
 			}

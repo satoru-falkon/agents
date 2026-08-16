@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -65,6 +66,7 @@ func Dedup(ctx context.Context, st *store.Store, triage runner.Runner, triageMod
 	dupOf, err := nearDuplicates(ctx, triage, triageModel, decisions, candidates, open)
 	if err != nil {
 		// Fail open: unable to triage, file as new to avoid losing findings.
+		fmt.Fprintf(os.Stderr, "triage dedup failed (filing candidates as new): %v\n", err)
 		return decisions, nil
 	}
 	for idx, issue := range dupOf {

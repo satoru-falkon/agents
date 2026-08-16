@@ -141,6 +141,18 @@ func (c *Config) Validate(dir string) error {
 	if c.Scan.MaxParallelAgents <= 0 {
 		c.Scan.MaxParallelAgents = 3
 	}
+	if c.Scan.MaxFindingsPerAgentPerRun <= 0 {
+		c.Scan.MaxFindingsPerAgentPerRun = 10
+	}
+	if c.Skills.MaxBytes <= 0 {
+		c.Skills.MaxBytes = 32768
+	}
+	if c.Defaults.TimeoutMinutes <= 0 {
+		c.Defaults.TimeoutMinutes = 20
+	}
+	if len(c.GitHub.IssueLabels) == 0 {
+		return fmt.Errorf("github.issue_labels: at least one label required")
+	}
 	if len(c.Agents) == 0 {
 		return fmt.Errorf("agents: at least one agent required")
 	}

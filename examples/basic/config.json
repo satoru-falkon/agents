@@ -13,7 +13,7 @@
     "weekly": { "cron": "0 3 * * 0", "scope": "full" }
   },
   "scan": { "max_parallel_agents": 3, "max_findings_per_agent_per_run": 10 },
-  "skills": { "git_commit": true, "max_bytes": 32768 },
+  "skills": { "git_commit": false, "max_bytes": 32768 },
   "dashboard": { "host": "127.0.0.1", "port": 46180, "origin": "http://127.0.0.1:46180", "session_ttl_hours": 24, "cookie_secure": false },
   "retention": { "finished_run_days": 60 }
 }

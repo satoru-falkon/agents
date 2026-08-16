@@ -148,6 +148,41 @@ func TestValidateRepoPathOrCloneURL(t *testing.T) {
 	}
 }
 
+func TestValidateEmptyIssueLabelsRejected(t *testing.T) {
+	dir := t.TempDir()
+	copyDir(t, filepath.Join("testdata", "basic"), dir)
+	rewrite(t, filepath.Join(dir, "config.json"), `"issue_labels": ["agent-scan"]`, `"issue_labels": []`)
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "issue_labels") {
+		t.Fatalf("want issue_labels error, got %v", err)
+	}
+}
+
+func TestValidateNumericDefaultsApplied(t *testing.T) {
+	dir := t.TempDir()
+	copyDir(t, filepath.Join("testdata", "basic"), dir)
+	rewrite(t, filepath.Join(dir, "config.json"), `"timeout_minutes": 20, `, "")
+	rewrite(t, filepath.Join(dir, "config.json"), `"max_findings_per_agent_per_run": 10`, `"max_findings_per_agent_per_run": 0`)
+	rewrite(t, filepath.Join(dir, "config.json"), `"max_bytes": 32768`, `"max_bytes": 0`)
+
+	d, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Config.Defaults.TimeoutMinutes != 20 {
+		t.Fatalf("defaults.timeout_minutes = %d, want 20", d.Config.Defaults.TimeoutMinutes)
+	}
+	if d.Config.Scan.MaxFindingsPerAgentPerRun != 10 {
+		t.Fatalf("scan.max_findings_per_agent_per_run = %d, want 10", d.Config.Scan.MaxFindingsPerAgentPerRun)
+	}
+	if d.Config.Skills.MaxBytes != 32768 {
+		t.Fatalf("skills.max_bytes = %d, want 32768", d.Config.Skills.MaxBytes)
+	}
+	agents := d.Config.ResolvedAgents()
+	if agents[0].Timeout != 20*time.Minute {
+		t.Fatalf("resolved agent timeout = %v, want 20m", agents[0].Timeout)
+	}
+}
+
 func TestFetchEnabledDefault(t *testing.T) {
 	var r RepoConfig
 	if !r.FetchEnabled() {

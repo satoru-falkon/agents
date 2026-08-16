@@ -106,6 +106,28 @@ func TestListUpdatedIssues(t *testing.T) {
 	}
 }
 
+func TestEnsureLabelsTreatsAlreadyExistsAsSuccess(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/acme/webapp/labels", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode([]map[string]string{}) // repo reports the label missing...
+	})
+	mux.HandleFunc("POST /repos/acme/webapp/labels", func(w http.ResponseWriter, r *http.Request) {
+		// ...but a concurrent creator (or a >100-label repo listing gap) means
+		// the create 422s as already existing. That must not be a hard failure.
+		w.WriteHeader(422)
+		json.NewEncoder(w).Encode(map[string]any{
+			"errors": []map[string]string{{"code": "already_exists"}},
+		})
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	c := New("acme/webapp", "tok", WithBaseURL(srv.URL))
+
+	if err := c.EnsureLabels(context.Background(), []string{"agent-scan"}); err != nil {
+		t.Fatalf("EnsureLabels returned error for already_exists 422: %v", err)
+	}
+}
+
 func TestReopen(t *testing.T) {
 	f, c := newFake(t)
 	if err := c.Reopen(context.Background(), 7); err != nil {

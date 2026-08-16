@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -56,7 +58,8 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return fmt.Errorf("github %s %s: %d: %s", method, path, resp.StatusCode, msg)
+		return fmt.Errorf("github %s %s: %w", method, path,
+			&StatusError{Code: resp.StatusCode, Body: string(msg)})
 	}
 	if out != nil {
 		err := json.NewDecoder(resp.Body).Decode(out)
@@ -65,6 +68,17 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		}
 	}
 	return nil
+}
+
+// StatusError wraps a non-2xx GitHub API response so callers can inspect the
+// status code and raw body without parsing the formatted error string.
+type StatusError struct {
+	Code int
+	Body string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("%d: %s", e.Code, e.Body)
 }
 
 type Issue struct {
@@ -104,6 +118,14 @@ func (c *Client) EnsureLabels(ctx context.Context, labels []string) error {
 		}
 		if err := c.do(ctx, "POST", "/repos/"+c.repo+"/labels",
 			map[string]string{"name": l, "color": "ededed"}, nil); err != nil {
+			var se *StatusError
+			if errors.As(err, &se) && se.Code == http.StatusUnprocessableEntity &&
+				strings.Contains(se.Body, "already_exists") {
+				// The GET label listing is capped at 100 results, so on a
+				// repo with >100 labels our "missing" check can be wrong;
+				// a 422 telling us the label already exists is success.
+				continue
+			}
 			return err
 		}
 	}

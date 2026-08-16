@@ -120,6 +120,15 @@ func TestRetrospectiveGitCommits(t *testing.T) {
 	s := testStore(t)
 	dir := t.TempDir()
 	gitIn(t, dir, "init", "-b", "main") // helper: run git with test identity env
+
+	// Simulate an operator with an unrelated staged file at commit time; the
+	// skill commit must be pathspec-limited and must not sweep it in.
+	stagedPath := filepath.Join(dir, "staged.txt")
+	if err := os.WriteFile(stagedPath, []byte("operator work in progress"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "add", "staged.txt")
+
 	triage := &runner.Fake{Queue: []string{"BEGIN_AGENTS_SKILL\nnew knowledge\nEND_AGENTS_SKILL"}}
 	if err := Retrospective(context.Background(), triage, "m", s, dir,
 		"security", "p", "notes", 32768, true); err != nil {
@@ -128,5 +137,16 @@ func TestRetrospectiveGitCommits(t *testing.T) {
 	out := gitIn(t, dir, "log", "--oneline")
 	if !strings.Contains(out, "agents: update security skill") {
 		t.Fatalf("log = %q", out)
+	}
+
+	status := gitIn(t, dir, "status", "--porcelain")
+	if !strings.Contains(status, "A  staged.txt") {
+		t.Fatalf("expected staged.txt to remain staged-but-uncommitted, status = %q", status)
+	}
+
+	names := gitIn(t, dir, "show", "--name-only", "--pretty=format:", "HEAD")
+	names = strings.TrimSpace(names)
+	if names != filepath.Join("skills", "security", "SKILL.md") {
+		t.Fatalf("HEAD should only touch the skill file, got %q", names)
 	}
 }

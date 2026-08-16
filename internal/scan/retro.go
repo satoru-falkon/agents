@@ -79,7 +79,7 @@ and stay under %d bytes. Output only markdown between BEGIN_AGENTS_SKILL and END
 		rel, _ := filepath.Rel(deploymentDir, skillPath)
 		for _, args := range [][]string{
 			{"-c", "user.name=agents", "-c", "user.email=agents@noreply.local", "add", rel},
-			{"-c", "user.name=agents", "-c", "user.email=agents@noreply.local", "commit", "-m", "agents: update " + agent + " skill"},
+			{"-c", "user.name=agents", "-c", "user.email=agents@noreply.local", "commit", "-m", "agents: update " + agent + " skill", "--", rel},
 		} {
 			cmd := exec.CommandContext(ctx, "git", args...)
 			cmd.Dir = deploymentDir
