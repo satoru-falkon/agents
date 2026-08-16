@@ -94,6 +94,28 @@ func TestRetrospectiveEnforcesMaxBytes(t *testing.T) {
 	}
 }
 
+func TestRetrospectiveTruncateAtFirstNewline(t *testing.T) {
+	s := testStore(t)
+	// Skill content with very short first line, followed by long line exceeding maxBytes.
+	// The first (only) newline inside the cap is at byte 2, should truncate there.
+	skillContent := "hi\n" + strings.Repeat("x", 500)
+	triage := &runner.Fake{Queue: []string{
+		"BEGIN_AGENTS_SKILL\n" + skillContent + "\nEND_AGENTS_SKILL"}}
+	dir := t.TempDir()
+	if err := Retrospective(context.Background(), triage, "m", s, dir,
+		"security", "p", "notes", 10, false); err != nil {
+		t.Fatal(err)
+	}
+	content, _ := os.ReadFile(filepath.Join(dir, "skills", "security", "SKILL.md"))
+	if len(content) > 10 {
+		t.Fatalf("skill exceeds cap: %d bytes (content: %q)", len(content), string(content))
+	}
+	// Truncation should preserve the short line and newline.
+	if !strings.Contains(string(content), "hi") {
+		t.Fatalf("truncation at newline failed; got %q", string(content))
+	}
+}
+
 func TestRetrospectiveGitCommits(t *testing.T) {
 	s := testStore(t)
 	dir := t.TempDir()

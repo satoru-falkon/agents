@@ -57,7 +57,7 @@ and stay under %d bytes. Output only markdown between BEGIN_AGENTS_SKILL and END
 	}
 	if len(content) > maxBytes {
 		cut := strings.LastIndex(content[:maxBytes], "\n")
-		if cut <= 0 {
+		if cut < 0 {
 			cut = maxBytes
 		}
 		content = content[:cut]
@@ -77,7 +77,10 @@ and stay under %d bytes. Output only markdown between BEGIN_AGENTS_SKILL and END
 	}
 	if gitCommit {
 		rel, _ := filepath.Rel(deploymentDir, skillPath)
-		for _, args := range [][]string{{"add", rel}, {"commit", "-m", "agents: update " + agent + " skill"}} {
+		for _, args := range [][]string{
+			{"-c", "user.name=agents", "-c", "user.email=agents@noreply.local", "add", rel},
+			{"-c", "user.name=agents", "-c", "user.email=agents@noreply.local", "commit", "-m", "agents: update " + agent + " skill"},
+		} {
 			cmd := exec.CommandContext(ctx, "git", args...)
 			cmd.Dir = deploymentDir
 			if out, err := cmd.CombinedOutput(); err != nil {
