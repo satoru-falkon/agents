@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/satoru-falkon/agents/internal/config"
@@ -68,16 +69,41 @@ func main() {
 		if len(os.Args) < 3 || os.Args[2] != "create" {
 			usage()
 		}
-		fs := flag.NewFlagSet("admin create", flag.ExitOnError)
-		dir := fs.String("deployment", "", "deployment directory (required)")
-		fs.Parse(os.Args[3:])
-		if fs.NArg() < 1 {
+		// Extract positional username before flag parsing (supports both orders)
+		// Skip flag values while looking for a positional argument
+		args := os.Args[3:]
+		var username string
+		var flagArgs []string
+		skipNext := false
+		for i, arg := range args {
+			if skipNext {
+				skipNext = false
+				continue
+			}
+			if strings.HasPrefix(arg, "-") {
+				// It's a flag; check if it takes a value
+				if !strings.Contains(arg, "=") {
+					// Flag value is the next argument
+					skipNext = true
+				}
+			} else if username == "" {
+				// First non-flag, non-flag-value arg is the username
+				username = arg
+				// Build flagArgs without this username
+				flagArgs = append(args[:i], args[i+1:]...)
+				break
+			}
+		}
+		if flagArgs == nil {
+			// No positional arg found, all are flags
+			flagArgs = args
+		}
+		if username == "" {
 			fatal(fmt.Errorf("admin create requires a username argument"))
 		}
-		username := fs.Arg(0)
-		if username == "" {
-			fatal(fmt.Errorf("username must not be empty"))
-		}
+		fs := flag.NewFlagSet("admin create", flag.ExitOnError)
+		dir := fs.String("deployment", "", "deployment directory (required)")
+		fs.Parse(flagArgs)
 		if *dir == "" {
 			fatal(fmt.Errorf("--deployment is required"))
 		}
@@ -96,11 +122,7 @@ func main() {
 			fmt.Println() // newline after password prompt
 			pw = string(pwBytes)
 		}
-		// Validate password length
-		if len(pw) < 12 {
-			fatal(fmt.Errorf("password must be at least 12 characters"))
-		}
-		// Hash password
+		// Hash password (includes 12-char validation)
 		pwHash, err := dash.HashPassword(pw)
 		if err != nil {
 			fatal(err)
@@ -144,7 +166,7 @@ func usage() {
   scan     --deployment <dir> [--group g] [--scope diff|full] [--agent name]
   serve    --deployment <dir>
   validate --deployment <dir>
-	  admin    create <username> --deployment <dir>
-	  version`)
+  admin    create <username> --deployment <dir>
+  version`)
 	os.Exit(2)
 }
