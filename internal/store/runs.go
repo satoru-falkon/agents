@@ -33,6 +33,21 @@ func (s *Store) FinishRun(id int64, state, errMsg string) error {
 	return err
 }
 
+func (s *Store) AppendRunWarning(id int64, warning string) error {
+	_, err := s.DB.Exec(`UPDATE runs SET warnings = warnings || ? WHERE id = ?`, warning+"\n", id)
+	return err
+}
+
+func (s *Store) RecordSkippedRun(group, scope, reason string) (int64, error) {
+	ts := now()
+	res, err := s.DB.Exec(`INSERT INTO runs (grp, scope, state, error, started_at, finished_at)
+		VALUES (?, ?, 'skipped', ?, ?, ?)`, group, scope, reason, ts, ts)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
 func (s *Store) LastSuccessfulCommit(group string) (string, error) {
 	var sha string
 	err := s.DB.QueryRow(`SELECT commit_sha FROM runs
@@ -69,22 +84,28 @@ func (s *Store) PruneFinishedRuns(days int) (int64, error) {
 	return res.RowsAffected()
 }
 
+// CreateAgentRun inserts a live agent_runs row in state "running" so the
+// row exists (and is visible to dashboards/queries) for the full duration of
+// the agent's call, not just after it finishes.
 func (s *Store) CreateAgentRun(runID int64, agent, model string) (int64, error) {
 	res, err := s.DB.Exec(`INSERT INTO agent_runs (run_id, agent, state, model, started_at)
-		VALUES (?, ?, 'pending', ?, ?)`, runID, agent, model, now())
+		VALUES (?, ?, 'running', ?, ?)`, runID, agent, model, now())
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
 }
 
-func (s *Store) FinishAgentRun(id int64, state string, findingsCount int, notes, errMsg, rawOutput string) error {
+// FinishAgentRun finishes an agent_runs row. model is the model that
+// actually answered; pass "" to leave the column at the value CreateAgentRun
+// set (e.g. when the run failed before any model produced output).
+func (s *Store) FinishAgentRun(id int64, state, model string, findingsCount int, notes, errMsg, rawOutput string) error {
 	const maxRawOutput = 65536
 	if len(rawOutput) > maxRawOutput {
 		rawOutput = rawOutput[:maxRawOutput]
 	}
-	_, err := s.DB.Exec(`UPDATE agent_runs SET state = ?, findings_count = ?, notes = ?, error = ?,
-		raw_output = ?, finished_at = ? WHERE id = ?`,
-		state, findingsCount, notes, errMsg, rawOutput, now(), id)
+	_, err := s.DB.Exec(`UPDATE agent_runs SET state = ?, model = CASE WHEN ? = '' THEN model ELSE ? END,
+		findings_count = ?, notes = ?, error = ?, raw_output = ?, finished_at = ? WHERE id = ?`,
+		state, model, model, findingsCount, notes, errMsg, rawOutput, now(), id)
 	return err
 }

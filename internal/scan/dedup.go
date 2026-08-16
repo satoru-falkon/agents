@@ -20,18 +20,24 @@ type Decision struct {
 	IssueNumber int
 }
 
+// Dedup classifies findings against the store's known findings and, for new
+// candidates, asks the triage runner to catch near-duplicates of already
+// open issues. Its second return value carries non-fatal warnings — e.g. a
+// triage failure, which fails open (files the candidate as new rather than
+// losing it) but is still worth surfacing to the run's warnings log.
 func Dedup(ctx context.Context, st *store.Store, triage runner.Runner, triageModel string,
-	runID int64, agent string, findings []Finding) ([]Decision, error) {
+	runID int64, agent string, findings []Finding) ([]Decision, []string, error) {
 
 	decisions := make([]Decision, 0, len(findings))
 	var candidates []int // indexes into decisions that survive exact matching
+	var warnings []string
 
 	for _, f := range findings {
 		fp := fingerprint.Compute(agent, f.Category, f.Files[0].Path, f.FingerprintHint)
 		d := Decision{Finding: f, Fingerprint: fp}
 		existing, err := st.GetFinding(fp)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		switch {
 		case existing == nil:
@@ -41,33 +47,35 @@ func Dedup(ctx context.Context, st *store.Store, triage runner.Runner, triageMod
 			d.Action = "regression"
 			d.IssueNumber = existing.IssueNumber
 			if err := st.TouchFinding(fp, runID); err != nil {
-				return nil, fmt.Errorf("dedup touch regression %s: %w", fp, err)
+				return nil, nil, fmt.Errorf("dedup touch regression %s: %w", fp, err)
 			}
 		default: // filed, false_positive, duplicate, suppressed, pending_file
 			d.Action = "skip"
 			if err := st.TouchFinding(fp, runID); err != nil {
-				return nil, fmt.Errorf("dedup touch existing %s: %w", fp, err)
+				return nil, nil, fmt.Errorf("dedup touch existing %s: %w", fp, err)
 			}
 		}
 		decisions = append(decisions, d)
 	}
 
 	if len(candidates) == 0 {
-		return decisions, nil
+		return decisions, warnings, nil
 	}
 	open, err := st.ListFindingsByStatus("filed")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(open) == 0 {
-		return decisions, nil
+		return decisions, warnings, nil
 	}
 
 	dupOf, err := nearDuplicates(ctx, triage, triageModel, decisions, candidates, open)
 	if err != nil {
 		// Fail open: unable to triage, file as new to avoid losing findings.
-		fmt.Fprintf(os.Stderr, "triage dedup failed (filing candidates as new): %v\n", err)
-		return decisions, nil
+		msg := fmt.Sprintf("triage dedup failed (filing candidates as new): %v", err)
+		fmt.Fprintln(os.Stderr, msg)
+		warnings = append(warnings, msg)
+		return decisions, warnings, nil
 	}
 	for idx, issue := range dupOf {
 		d := &decisions[idx]
@@ -77,13 +85,13 @@ func Dedup(ctx context.Context, st *store.Store, triage runner.Runner, triageMod
 			Category: d.Finding.Category, Title: d.Finding.Title, Severity: d.Finding.Severity,
 			FilesJSON: mustJSON(d.Finding.Files), Evidence: d.Finding.Evidence,
 			Recommendation: d.Finding.Recommendation}, runID); err != nil {
-			return nil, fmt.Errorf("dedup insert duplicate %s: %w", d.Fingerprint, err)
+			return nil, nil, fmt.Errorf("dedup insert duplicate %s: %w", d.Fingerprint, err)
 		}
 		if err := st.SetFindingStatus(d.Fingerprint, "duplicate", "triage"); err != nil {
-			return nil, fmt.Errorf("dedup status duplicate %s: %w", d.Fingerprint, err)
+			return nil, nil, fmt.Errorf("dedup status duplicate %s: %w", d.Fingerprint, err)
 		}
 	}
-	return decisions, nil
+	return decisions, warnings, nil
 }
 
 func nearDuplicates(ctx context.Context, triage runner.Runner, model string,

@@ -156,10 +156,18 @@ func TestFileDecisionsRetriesPendingFile(t *testing.T) {
 	s.InsertFinding(&store.Finding{Fingerprint: fp, Agent: "security", Category: f.Category,
 		Title: f.Title, Severity: f.Severity, FilesJSON: mustJSON(f.Files),
 		Evidence: "e", Recommendation: "r"}, run) // leaves status = pending_file, issue_number = 0
+
+	// A second agent's pending_file finding, left by an earlier failed
+	// filing attempt, must also be retried in the same call.
+	f2 := mkFinding("other pending title", "other pending hint")
+	fp2 := fingerprint.Compute("reliability", f2.Category, f2.Files[0].Path, f2.FingerprintHint)
+	s.InsertFinding(&store.Finding{Fingerprint: fp2, Agent: "reliability", Category: f2.Category,
+		Title: f2.Title, Severity: f2.Severity, FilesJSON: mustJSON(f2.Files),
+		Evidence: "e", Recommendation: "r"}, run)
+
 	gh, fake := newFilingFake(t)
 
-	err := FileDecisions(context.Background(), gh, s, []string{"agent-scan"},
-		"security", "opencode", "m", run, nil)
+	err := RetryPendingFilings(context.Background(), gh, s, []string{"agent-scan"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,9 +175,31 @@ func TestFileDecisionsRetriesPendingFile(t *testing.T) {
 	if got == nil || got.Status != "filed" || got.IssueNumber == 0 {
 		t.Fatalf("pending finding not retried: %+v", got)
 	}
+	got2, _ := s.GetFinding(fp2)
+	if got2 == nil || got2.Status != "filed" || got2.IssueNumber == 0 {
+		t.Fatalf("other agent's pending finding not retried: %+v", got2)
+	}
+	if len(fake.Created) != 2 {
+		t.Fatalf("created issues = %d, want 2", len(fake.Created))
+	}
 	body := fake.Created[0]["body"].(string)
 	if !strings.Contains(body, "agents-fingerprint: "+fp) || !strings.Contains(body, "### Files") {
 		t.Errorf("retry body missing sections: %s", body)
+	}
+	if !strings.Contains(body, "in a retry pass") {
+		t.Errorf("retry body missing retry-pass attribution: %s", body)
+	}
+}
+
+func TestIssueBodyRetryPassAttribution(t *testing.T) {
+	f := mkFinding("t", "h")
+	body := IssueBody(f, "fp1", "security", "retry", "previous", 0)
+	if !strings.Contains(body, "Reported by agent `security` (retry, model `previous`) in a retry pass.") {
+		t.Fatalf("retry-pass attribution missing: %s", body)
+	}
+	body2 := IssueBody(f, "fp1", "security", "opencode", "provider/m", 7)
+	if !strings.Contains(body2, "in run #7") {
+		t.Fatalf("normal run attribution missing: %s", body2)
 	}
 }
 

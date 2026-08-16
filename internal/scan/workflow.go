@@ -132,12 +132,10 @@ func Run(ctx context.Context, env *Env, group, scopeOverride, only string) (int6
 		}
 		if last == "" || last == snap.SHA {
 			if last == snap.SHA {
-				// Nothing changed since last scan. Note: this also defers any
-				// pending_file retries (e.g. a filing that failed and needs a
-				// retry) until the next commit lands on a quiet repo — an
-				// accepted deferral, not a bug.
-				env.Store.FinishRun(runID, "done", "")
-				return runID, nil // nothing changed since last scan
+				// Nothing changed since last scan: skip scanning and instead
+				// use the run for maintenance (retry stranded filings, catch
+				// up retrospectives, prune old runs).
+				return maintenanceRun(ctx, env, runID, group)
 			}
 			scope = "full" // first run: no baseline
 		} else if scopeFiles, err = env.Repo.ChangedFiles(ctx, last, snap.SHA); err != nil {
@@ -178,16 +176,24 @@ func Run(ctx context.Context, env *Env, group, scopeOverride, only string) (int6
 			anyFailed = true
 			continue
 		}
-		decisions, err := Dedup(ctx, env.Store, triage, cfg.Triage.Model, runID, o.agent.Name, o.report.Findings)
+		decisions, warnings, err := Dedup(ctx, env.Store, triage, cfg.Triage.Model, runID, o.agent.Name, o.report.Findings)
 		if err != nil {
 			anyFailed = true
 			continue
+		}
+		for _, w := range warnings {
+			env.Store.AppendRunWarning(runID, w)
 		}
 		env.Store.SetRunState(runID, "filing")
 		if err := FileDecisions(ctx, env.GH, env.Store, cfg.GitHub.IssueLabels,
 			o.agent.Name, o.runnerName, o.model, runID, decisions); err != nil {
 			anyFailed = true
 		}
+	}
+
+	if err := RetryPendingFilings(ctx, env.GH, env.Store, cfg.GitHub.IssueLabels); err != nil {
+		fmt.Fprintf(os.Stderr, "retry pending filings: %v (run degrades to partial)\n", err)
+		anyFailed = true
 	}
 
 	env.Store.SetRunState(runID, "retrospective")
@@ -215,18 +221,71 @@ func Run(ctx context.Context, env *Env, group, scopeOverride, only string) (int6
 	return runID, nil
 }
 
+// maintenanceRun handles a "quiet repo" run — one whose snapshot SHA matches
+// the group's last successful commit, so there's nothing new to scan. Rather
+// than a no-op, it uses the run to catch up on deferred work: verdict sync
+// already ran earlier in Run(), so from here it retries any agent's findings
+// still stranded in pending_file, runs the retrospective for every agent in
+// the group that has retro-pending findings (an empty-notes retrospective,
+// since there's no fresh scan to report notes from), and prunes old runs.
+// No agent_runs rows are created — no agent actually ran. Failures here are
+// logged and treated as non-fatal, matching verdict sync's fail-open
+// posture: a quiet repo has nothing at stake for this run's own success.
+func maintenanceRun(ctx context.Context, env *Env, runID int64, group string) (int64, error) {
+	cfg := &env.Dep.Config
+
+	if err := RetryPendingFilings(ctx, env.GH, env.Store, cfg.GitHub.IssueLabels); err != nil {
+		fmt.Fprintf(os.Stderr, "maintenance retry pending filings: %v (continuing)\n", err)
+	}
+
+	triage := &fallbackRunner{
+		primary:       env.Runners[cfg.Triage.Runner],
+		fallback:      env.Runners[cfg.Triage.FallbackRunner],
+		fallbackModel: cfg.Triage.FallbackModel,
+	}
+	for _, a := range cfg.ResolvedAgents() {
+		if a.Group != group {
+			continue
+		}
+		pending, err := env.Store.ListRetroPending(a.Name)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "maintenance list retro-pending %s: %v (continuing)\n", a.Name, err)
+			continue
+		}
+		if len(pending) == 0 {
+			continue
+		}
+		profile, _ := os.ReadFile(filepath.Join(env.Dep.Dir, a.ProfilePath))
+		if err := Retrospective(ctx, triage, cfg.Triage.Model, env.Store, env.Dep.Dir,
+			a.Name, string(profile), "", cfg.Skills.MaxBytes, cfg.Skills.GitCommit); err != nil {
+			fmt.Fprintf(os.Stderr, "maintenance retrospective %s: %v (continuing)\n", a.Name, err)
+		}
+	}
+
+	if days := cfg.Retention.FinishedRunDays; days > 0 {
+		env.Store.PruneFinishedRuns(days)
+	}
+	env.Store.FinishRun(runID, "done", "")
+	return runID, nil
+}
+
 // runAgent builds the scan prompt for a single agent, runs it (with fallback
-// on primary runner failure), and persists the agent_run row. The row's
-// model reflects whichever runner actually produced the result.
+// on primary runner failure), and persists the agent_run row. The row is
+// created at the start with state "running" and the agent's planned primary
+// model so a live agent_runs row exists for the duration of the call; it's
+// finished with whichever model actually answered (or left at the planned
+// model, via FinishAgentRun's empty-model convention, when nothing did).
 func runAgent(ctx context.Context, env *Env, runID int64, a config.ResolvedAgent,
 	snapDir, scope string, scopeFiles []string) agentOutcome {
 
+	arID, err := env.Store.CreateAgentRun(runID, a.Name, a.Model)
+	if err != nil {
+		return agentOutcome{agent: a, err: err}
+	}
+
 	profile, err := os.ReadFile(filepath.Join(env.Dep.Dir, a.ProfilePath))
 	if err != nil {
-		arID, cErr := env.Store.CreateAgentRun(runID, a.Name, a.Model)
-		if cErr == nil {
-			env.Store.FinishAgentRun(arID, "failed", 0, "", err.Error(), "")
-		}
+		env.Store.FinishAgentRun(arID, "failed", "", 0, "", err.Error(), "")
 		return agentOutcome{agent: a, err: err}
 	}
 	skill := ""
@@ -242,6 +301,11 @@ func runAgent(ctx context.Context, env *Env, runID int64, a config.ResolvedAgent
 	report, raw, usedModel, usedFallback, runErr := askWithRetry(ctx, primary, a.Model,
 		fallback, a.FallbackModel, prompt, a.Timeout, snapDir)
 
+	if runErr != nil {
+		env.Store.FinishAgentRun(arID, "failed", "", 0, "", runErr.Error(), raw)
+		return agentOutcome{agent: a, err: runErr}
+	}
+
 	runnerName := a.Runner
 	if usedFallback {
 		runnerName = a.FallbackRunner
@@ -251,15 +315,7 @@ func runAgent(ctx context.Context, env *Env, runID int64, a config.ResolvedAgent
 		model = a.Model
 	}
 
-	arID, err := env.Store.CreateAgentRun(runID, a.Name, model)
-	if err != nil {
-		return agentOutcome{agent: a, err: err}
-	}
-	if runErr != nil {
-		env.Store.FinishAgentRun(arID, "failed", 0, "", runErr.Error(), raw)
-		return agentOutcome{agent: a, err: runErr}
-	}
-	env.Store.FinishAgentRun(arID, "done", len(report.Findings), report.Notes, "", raw)
+	env.Store.FinishAgentRun(arID, "done", model, len(report.Findings), report.Notes, "", raw)
 	return agentOutcome{agent: a, report: report, runnerName: runnerName, model: model}
 }
 

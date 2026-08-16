@@ -89,6 +89,55 @@ func TestFindingLifecycle(t *testing.T) {
 	}
 }
 
+func TestAppendRunWarningAndSkippedRun(t *testing.T) {
+	s := openTest(t)
+	id, _ := s.CreateRun("regular", "diff")
+	if err := s.AppendRunWarning(id, "triage failed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendRunWarning(id, "second"); err != nil {
+		t.Fatal(err)
+	}
+	var w string
+	s.DB.QueryRow(`SELECT warnings FROM runs WHERE id = ?`, id).Scan(&w)
+	if w != "triage failed\nsecond\n" {
+		t.Fatalf("warnings = %q", w)
+	}
+	sid, err := s.RecordSkippedRun("regular", "diff", "scan already active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state, reason string
+	var finished *string
+	s.DB.QueryRow(`SELECT state, error, finished_at FROM runs WHERE id = ?`, sid).Scan(&state, &reason, &finished)
+	if state != "skipped" || reason != "scan already active" || finished == nil {
+		t.Fatalf("skipped run: %s %s %v", state, reason, finished)
+	}
+	if sha, _ := s.LastSuccessfulCommit("regular"); sha != "" {
+		t.Fatal("skipped run must not count as successful")
+	}
+}
+
+func TestFinishAgentRunModel(t *testing.T) {
+	s := openTest(t)
+	run, _ := s.CreateRun("regular", "full")
+	ar, _ := s.CreateAgentRun(run, "security", "planned-model")
+	if err := s.FinishAgentRun(ar, "done", "actual-model", 2, "n", "", "raw"); err != nil {
+		t.Fatal(err)
+	}
+	var m string
+	s.DB.QueryRow(`SELECT model FROM agent_runs WHERE id = ?`, ar).Scan(&m)
+	if m != "actual-model" {
+		t.Fatalf("model = %q", m)
+	}
+	ar2, _ := s.CreateAgentRun(run, "security", "planned-model")
+	s.FinishAgentRun(ar2, "failed", "", 0, "", "boom", "")
+	s.DB.QueryRow(`SELECT model FROM agent_runs WHERE id = ?`, ar2).Scan(&m)
+	if m != "planned-model" {
+		t.Fatalf("empty model must keep created value, got %q", m)
+	}
+}
+
 func TestSkillRevisions(t *testing.T) {
 	s := openTest(t)
 	if rev, content, err := s.LatestSkillRevision("security"); err != nil || rev != 0 || content != "" {

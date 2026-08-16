@@ -17,6 +17,7 @@ import (
 	"github.com/satoru-falkon/agents/internal/github"
 	"github.com/satoru-falkon/agents/internal/gitrepo"
 	"github.com/satoru-falkon/agents/internal/runner"
+	"github.com/satoru-falkon/agents/internal/store"
 )
 
 // e2eOrigin creates a minimal git origin (Task 6's makeOrigin pattern) with
@@ -241,6 +242,117 @@ func TestEndToEnd(t *testing.T) {
 	}
 	if rev != 2 {
 		t.Fatalf("skill revision after run 2 = %d, want 2", rev)
+	}
+}
+
+// TestQuietRepoMaintenanceRun covers the "quiet repo" path: when a run's
+// snapshot SHA matches the last successful commit for the group, Run() skips
+// scanning entirely (no agent_runs rows) and instead does maintenance work —
+// RetryPendingFilings for any agent's stranded pending_file findings, and
+// Retrospective for any agent with retro-pending findings — then finishes
+// "done". Run 1 is a real (forced-diff) scan that files a finding; a human
+// then closes it as not planned (making it retro-pending), a second
+// pending_file finding is seeded directly (simulating an earlier failed
+// filing), and run 2 — with no new commit on origin — must land on the
+// maintenance path.
+func TestQuietRepoMaintenanceRun(t *testing.T) {
+	origin := e2eOrigin(t)
+	dir := writeE2EDeployment(t, origin)
+	dep, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	repo, err := gitrepo.Ensure(ctx, origin, filepath.Join(t.TempDir(), "clone"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := testStore(t)
+	gh, fake := newE2EGH(t)
+
+	finding := Finding{
+		Title: "shell injection via os/exec", Severity: "high", Category: "command-injection",
+		Files:           []FileRef{{Path: "main.go", Line: 6}},
+		Evidence:        "run() passes an untrusted string straight into `sh -c`",
+		Recommendation:  "avoid shell interpolation; build argv directly instead of a shell string",
+		FingerprintHint: "shell-injection-run",
+	}
+	report1, _ := json.Marshal(AgentReport{Findings: []Finding{finding},
+		Notes: "searched for other exec.Command call sites; found none"})
+	scanReport1 := "BEGIN_AGENTS_JSON\n" + string(report1) + "\nEND_AGENTS_JSON"
+	retroSkillV1 := "BEGIN_AGENTS_SKILL\n# Security skill\n- watch for shell command construction via sh -c\nEND_AGENTS_SKILL"
+
+	fakeRunner := &runner.Fake{Queue: []string{scanReport1, retroSkillV1}}
+	env := &Env{Dep: dep, Store: st, Repo: repo, GH: gh, Runners: map[string]runner.Runner{"fake": fakeRunner}}
+
+	// Run 1: forced to "diff" scope. It's the first run for this store, so it
+	// has no baseline and Run() falls back to a full scan.
+	runID1, err := Run(ctx, env, "regular", "diff", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.created) != 1 {
+		t.Fatalf("created issues after run 1 = %d, want 1", len(fake.created))
+	}
+
+	// A human closes the filed issue as not planned: the finding becomes a
+	// retro-pending false positive.
+	fake.issues[0]["state"] = "closed"
+	fake.issues[0]["state_reason"] = "not_planned"
+	fake.issues[0]["updated_at"] = "2026-08-15T09:00:00Z"
+
+	// Simulate an earlier filing failure: a pending_file finding with no
+	// issue number, sitting in the store from before this run.
+	pending := mkFinding("pending finding", "quiet-repo-pending-hint")
+	pendingFP := fingerprint.Compute("security", pending.Category, pending.Files[0].Path, pending.FingerprintHint)
+	if err := st.InsertFinding(&store.Finding{Fingerprint: pendingFP, Agent: "security",
+		Category: pending.Category, Title: pending.Title, Severity: pending.Severity,
+		FilesJSON: mustJSON(pending.Files), Evidence: pending.Evidence,
+		Recommendation: pending.Recommendation}, runID1); err != nil {
+		t.Fatal(err)
+	}
+
+	// No new commit lands on origin, so run 2's snapshot SHA matches run 1's:
+	// the maintenance path runs instead of a scan. Its runner queue holds
+	// only the retrospective's answer — no scan, no triage entries expected.
+	retroSkillV2 := "BEGIN_AGENTS_SKILL\n# Security skill\n- sh -c wrapping flagged here was a verified false positive\nEND_AGENTS_SKILL"
+	fakeRunner.Queue = []string{retroSkillV2}
+
+	runID2, err := Run(ctx, env, "regular", "diff", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state2 string
+	if err := st.DB.QueryRow(`SELECT state FROM runs WHERE id = ?`, runID2).Scan(&state2); err != nil {
+		t.Fatal(err)
+	}
+	if state2 != "done" {
+		t.Fatalf("run 2 state = %q, want done", state2)
+	}
+
+	got, err := st.GetFinding(pendingFP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.Status != "filed" || got.IssueNumber == 0 {
+		t.Fatalf("pending finding after maintenance run = %+v, want filed with an issue number", got)
+	}
+
+	rev, _, err := st.LatestSkillRevision("security")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rev != 2 {
+		t.Fatalf("skill revision after maintenance run = %d, want 2 (retro-pending FP consumed)", rev)
+	}
+
+	var agentRunCount int
+	if err := st.DB.QueryRow(`SELECT COUNT(*) FROM agent_runs WHERE run_id = ?`, runID2).Scan(&agentRunCount); err != nil {
+		t.Fatal(err)
+	}
+	if agentRunCount != 0 {
+		t.Fatalf("agent_runs for maintenance run = %d, want 0", agentRunCount)
 	}
 }
 
