@@ -13,7 +13,7 @@ import (
 	"github.com/satoru-falkon/agents/internal/store"
 )
 
-//go:embed static/*.css
+//go:embed static/*.css static/*.js
 var staticFS embed.FS
 
 // Server is the daemon's dashboard HTTP server: login/session handling plus
@@ -24,6 +24,7 @@ type Server struct {
 	dep  *config.Deployment
 	sc   *sched.Sched
 	auth *Auth
+	hub  *sseHub
 
 	httpSrv *http.Server
 }
@@ -42,6 +43,7 @@ func New(st *store.Store, dep *config.Deployment, sc *sched.Sched) (*Server, err
 		dep:  dep,
 		sc:   sc,
 		auth: &Auth{St: st, Cfg: dep.Config.Dashboard},
+		hub:  newSSEHub(),
 	}, nil
 }
 
@@ -66,6 +68,7 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("GET /skills/{agent}", s.handleSkill)
 	protected.HandleFunc("GET /config", s.handleConfig)
 	protected.HandleFunc("GET /audit", s.handleAudit)
+	protected.HandleFunc("GET /events", s.handleEvents)
 	mux.Handle("/", s.auth.Middleware(protected))
 
 	return securityHeaders(mux)
@@ -92,6 +95,11 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		Addr:    addr,
 		Handler: s.Handler(),
 	}
+
+	// The Watcher goroutine's lifetime is tied to ctx directly (not to the
+	// http.Server), so it stops on the same signal that starts graceful
+	// shutdown below, whichever branch of the select gets there first.
+	go s.watchForChanges(ctx)
 
 	errCh := make(chan error, 1)
 	go func() {
