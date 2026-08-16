@@ -32,6 +32,26 @@ const maxLoginFailures = 5
 // loginBlockDuration is how long a rate-limited IP is blocked for.
 const loginBlockDuration = 60 * time.Second
 
+// rateLimitEntryTTL bounds how long a per-IP failure-counter entry can sit
+// idle before it's swept from the map, so an attacker (or a flaky client)
+// hammering distinct/spoofed source IPs can't grow it without bound.
+const rateLimitEntryTTL = 10 * time.Minute
+
+// dummyPasswordHash is a valid Argon2id encoding checked (and discarded)
+// when a login is attempted against an unknown username, so the unknown-
+// user and wrong-password paths cost the same amount of CPU time and don't
+// leak account existence via response latency.
+var dummyPasswordHash = func() string {
+	h, err := HashPassword("dashboard-timing-safety-dummy-password")
+	if err != nil {
+		// HashPassword only errors on passwords under 12 characters; the
+		// constant above is fixed and well over that, so this is
+		// unreachable.
+		panic(err)
+	}
+	return h
+}()
+
 //go:embed templates/*.html
 var templateFS embed.FS
 
@@ -68,8 +88,9 @@ type Auth struct {
 
 // loginFailures tracks consecutive failed login attempts from one IP.
 type loginFailures struct {
-	count int
-	until time.Time // zero until the IP is blocked
+	count    int
+	until    time.Time // zero until the IP is blocked
+	lastSeen time.Time // last failure timestamp; drives the sweep in recordFailure
 }
 
 // sessionCtxKey is the unexported context key under which the resolved
@@ -109,9 +130,6 @@ func (a *Auth) renderLogin(w http.ResponseWriter, status int, errMsg string) {
 }
 
 func (a *Auth) handleLoginPost(w http.ResponseWriter, r *http.Request) {
-	// Retention: sweep expired sessions on every login attempt.
-	_, _ = a.St.PruneSessions()
-
 	ip := clientIP(r)
 	if a.rateLimited(ip) {
 		http.Error(w, "too many attempts, try again later", http.StatusTooManyRequests)
@@ -130,13 +148,28 @@ func (a *Auth) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	if hash == "" || !VerifyPassword(password, hash) {
+	if hash == "" {
+		// Unknown username: still pay the Argon2id cost against a fixed
+		// dummy hash so this path takes the same time as a wrong-password
+		// rejection below, and reject either way.
+		VerifyPassword(password, dummyPasswordHash)
+		a.recordFailure(ip)
+		a.renderLogin(w, http.StatusUnauthorized, "Invalid username or password.")
+		return
+	}
+	if !VerifyPassword(password, hash) {
 		a.recordFailure(ip)
 		a.renderLogin(w, http.StatusUnauthorized, "Invalid username or password.")
 		return
 	}
 
 	a.clearFailures(ip)
+
+	// Retention: sweep expired sessions now that credentials are verified,
+	// before creating a new one. This runs after auth (not at the top of
+	// the handler) so a blocked or always-failing IP can't drive unbounded
+	// DELETE traffic against the session table.
+	_, _ = a.St.PruneSessions()
 
 	tokenRaw, err := randomBytes(32)
 	if err != nil {
@@ -324,14 +357,35 @@ func (a *Auth) recordFailure(ip string) {
 	if a.failures == nil {
 		a.failures = make(map[string]*loginFailures)
 	}
+	now := time.Now()
+	a.sweepStaleFailuresLocked(now)
+
 	e, ok := a.failures[ip]
 	if !ok {
 		e = &loginFailures{}
 		a.failures[ip] = e
 	}
+	e.lastSeen = now
+	if !e.until.IsZero() && !now.Before(e.until) {
+		// The block window has fully elapsed: start counting fresh rather
+		// than re-blocking on the very next failure.
+		e.count = 0
+		e.until = time.Time{}
+	}
 	e.count++
 	if e.count >= maxLoginFailures {
-		e.until = time.Now().Add(loginBlockDuration)
+		e.until = now.Add(loginBlockDuration)
+	}
+}
+
+// sweepStaleFailuresLocked drops failure-counter entries that have been
+// idle longer than rateLimitEntryTTL, so the map can't grow without bound
+// for always-failing (or spoofed) source IPs. Callers must hold a.mu.
+func (a *Auth) sweepStaleFailuresLocked(now time.Time) {
+	for ip, e := range a.failures {
+		if now.Sub(e.lastSeen) > rateLimitEntryTTL {
+			delete(a.failures, ip)
+		}
 	}
 }
 

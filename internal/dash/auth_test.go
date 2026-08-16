@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/satoru-falkon/agents/internal/config"
 	"github.com/satoru-falkon/agents/internal/store"
@@ -430,5 +431,118 @@ func TestSessionFromAbsentReturnsNil(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	if sess := SessionFrom(req.Context()); sess != nil {
 		t.Fatalf("SessionFrom on bare context = %+v, want nil", sess)
+	}
+}
+
+// --- security-review follow-ups ---
+
+func TestDummyPasswordHashIsValidEncoding(t *testing.T) {
+	// The unknown-username timing-safety path verifies against this
+	// constant; it must be a real, checkable Argon2id hash (not a
+	// shortcut placeholder) or it wouldn't cost the same as a genuine
+	// verification.
+	if !VerifyPassword("dashboard-timing-safety-dummy-password", dummyPasswordHash) {
+		t.Fatal("dummyPasswordHash does not verify against its own plaintext")
+	}
+}
+
+func TestPruneSessionsRunsOnlyAfterCredentialVerification(t *testing.T) {
+	a, st := newTestAuth(t)
+	adminID, _, err := st.GetAdmin("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().UTC().Add(-1 * time.Hour)
+	if err := st.CreateSession("expired-tok", adminID, "csrf-x", past); err != nil {
+		t.Fatal(err)
+	}
+	countExpired := func() int {
+		t.Helper()
+		var n int
+		if err := st.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE token_hash = 'expired-tok'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// A failed login must NOT prune sessions: otherwise a blocked or
+	// always-failing IP could drive unbounded DELETE traffic.
+	rec, _ := login(a, "alice", "wrong-password-here")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+	if countExpired() != 1 {
+		t.Fatal("expired session was pruned by a failed login attempt")
+	}
+
+	// A successful login prunes it (after credentials are verified, before
+	// the new session is created).
+	rec2, cookie := login(a, "alice", testPassword)
+	if rec2.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, want 303", rec2.Code)
+	}
+	if cookie == nil {
+		t.Fatal("no session cookie set")
+	}
+	if countExpired() != 0 {
+		t.Fatal("expired session was not pruned after a successful login")
+	}
+}
+
+func TestRateLimiterSweepsStaleEntries(t *testing.T) {
+	a, _ := newTestAuth(t)
+	a.mu.Lock()
+	a.failures = map[string]*loginFailures{
+		"10.0.0.1": {count: 5, lastSeen: time.Now().Add(-rateLimitEntryTTL - time.Minute)},
+	}
+	a.mu.Unlock()
+
+	// A failure from an unrelated IP should trigger the lazy sweep and
+	// evict the stale entry, while still recording its own.
+	a.recordFailure("10.0.0.2")
+
+	a.mu.Lock()
+	_, staleStillThere := a.failures["10.0.0.1"]
+	_, newEntryRecorded := a.failures["10.0.0.2"]
+	a.mu.Unlock()
+	if staleStillThere {
+		t.Fatal("stale rate-limit entry was not swept")
+	}
+	if !newEntryRecorded {
+		t.Fatal("new IP's failure was not recorded")
+	}
+}
+
+func TestRateLimitCounterDecaysAfterBlockWindowElapses(t *testing.T) {
+	a, _ := newTestAuth(t)
+	ip := "10.9.9.9"
+	a.mu.Lock()
+	a.failures = map[string]*loginFailures{
+		ip: {count: maxLoginFailures, until: time.Now().Add(-time.Second), lastSeen: time.Now()},
+	}
+	a.mu.Unlock()
+
+	if a.rateLimited(ip) {
+		t.Fatal("rateLimited = true, want false once the block window has elapsed")
+	}
+
+	// The next failure should start counting from 1, not immediately
+	// re-block on a single post-window attempt.
+	a.recordFailure(ip)
+
+	a.mu.Lock()
+	e := a.failures[ip]
+	a.mu.Unlock()
+	if e == nil {
+		t.Fatal("entry missing after recordFailure")
+	}
+	if e.count != 1 {
+		t.Fatalf("count = %d, want 1 (counter should have reset)", e.count)
+	}
+	if !e.until.IsZero() {
+		t.Fatalf("until = %v, want zero (must not re-block on a single post-window failure)", e.until)
+	}
+	if a.rateLimited(ip) {
+		t.Fatal("rateLimited = true after a single post-window failure, want false")
 	}
 }
