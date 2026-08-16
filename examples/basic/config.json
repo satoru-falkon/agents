@@ -1,0 +1,19 @@
+{
+  "repo": { "github": "your-org/your-repo", "clone_url": "https://github.com/your-org/your-repo.git", "base_branch": "main" },
+  "github": { "token_env": "AGENTS_GITHUB_TOKEN", "issue_labels": ["agent-scan"], "sync_interval_minutes": 15 },
+  "runners": { "opencode": { "command": "opencode" }, "claude": { "command": "claude" } },
+  "defaults": { "runner": "claude", "model": "claude-sonnet-5", "fallback_runner": "opencode", "fallback_model": "openrouter/free", "timeout_minutes": 20 },
+  "triage": { "runner": "opencode", "model": "openrouter/some-stronger-model" },
+  "agents": [
+    { "name": "security", "profile": "agents/security.md", "schedule_group": "regular" },
+    { "name": "test-coverage", "profile": "agents/test-coverage.md", "schedule_group": "regular" }
+  ],
+  "schedules": {
+    "regular": { "cron": "0 6,18 * * *", "scope": "diff" },
+    "weekly": { "cron": "0 3 * * 0", "scope": "full" }
+  },
+  "scan": { "max_parallel_agents": 3, "max_findings_per_agent_per_run": 10 },
+  "skills": { "git_commit": true, "max_bytes": 32768 },
+  "dashboard": { "host": "127.0.0.1", "port": 46180, "origin": "http://127.0.0.1:46180", "session_ttl_hours": 24, "cookie_secure": false },
+  "retention": { "finished_run_days": 60 }
+}
