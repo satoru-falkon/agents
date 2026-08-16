@@ -33,9 +33,10 @@
 
   <table>
     <thead>
-      <tr><th>Title</th><th>Agent</th><th>Category</th><th>Severity</th><th>Status</th><th>Issue</th></tr>
+      <tr><th>Title</th><th>Agent</th><th>Category</th><th>Severity</th><th>Status</th><th>Issue</th><th>Actions</th></tr>
     </thead>
     <tbody>
+      {{$root := .}}
       {{range .Findings}}
       <tr>
         <td>{{.Title}}</td>
@@ -44,9 +45,25 @@
         <td>{{.Severity}}</td>
         <td><span class="chip chip-{{.Status}}">{{.Status}}</span></td>
         <td>{{if .IssueURL}}<a href="{{.IssueURL}}">#{{.IssueNumber}}</a>{{else}}<em>none</em>{{end}}</td>
+        <td>
+          {{if ne .Status "false_positive"}}
+          <form method="POST" action="/findings/{{.Fingerprint}}/status" class="inline-form">
+            <input type="hidden" name="csrf" value="{{$root.CSRFToken}}">
+            <input type="hidden" name="status" value="false_positive">
+            <button type="submit">Mark FP</button>
+          </form>
+          {{end}}
+          {{if ne .Status "filed"}}
+          <form method="POST" action="/findings/{{.Fingerprint}}/status" class="inline-form">
+            <input type="hidden" name="csrf" value="{{$root.CSRFToken}}">
+            <input type="hidden" name="status" value="filed">
+            <button type="submit">Restore</button>
+          </form>
+          {{end}}
+        </td>
       </tr>
       {{else}}
-      <tr><td colspan="6"><em>no findings match this filter</em></td></tr>
+      <tr><td colspan="7"><em>no findings match this filter</em></td></tr>
       {{end}}
     </tbody>
   </table>

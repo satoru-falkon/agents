@@ -27,5 +27,6 @@
     </form>
   </div>
 </header>
+{{if .Msg}}<div class="flash" role="status">{{.Msg}}</div>{{end}}
 <script src="/static/live.js" defer></script>
 {{end}}

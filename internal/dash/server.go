@@ -16,9 +16,9 @@ import (
 //go:embed static/*.css static/*.js
 var staticFS embed.FS
 
-// Server is the daemon's dashboard HTTP server: login/session handling plus
-// the read-only views over the scan store. Operator actions (Task 8) are
-// added to the same route table later.
+// Server is the daemon's dashboard HTTP server: login/session handling, the
+// read-only views over the scan store, and the operator actions (trigger/
+// pause/resume/cancel, finding status, skill rollback) in actions.go.
 type Server struct {
 	st   *store.Store
 	dep  *config.Deployment
@@ -70,6 +70,20 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("GET /audit", s.handleAudit)
 	protected.HandleFunc("GET /events", s.handleEvents)
 	mux.Handle("/", s.auth.Middleware(protected))
+
+	// Operator actions (Task 8): POSTs, so every route additionally goes
+	// through RequireCSRF. Registered directly on the top-level mux (rather
+	// than folded into `protected`) since Go's http.ServeMux dispatches the
+	// most specific pattern regardless of registration order, so these
+	// method+path-specific patterns take precedence over protected's "/"
+	// catch-all without needing a particular mux nesting.
+	actions := s.auth.RequireCSRF
+	mux.Handle("POST /actions/scan", s.auth.Middleware(actions(http.HandlerFunc(s.handleTriggerScan))))
+	mux.Handle("POST /actions/pause", s.auth.Middleware(actions(http.HandlerFunc(s.handlePause))))
+	mux.Handle("POST /actions/resume", s.auth.Middleware(actions(http.HandlerFunc(s.handleResume))))
+	mux.Handle("POST /actions/cancel", s.auth.Middleware(actions(http.HandlerFunc(s.handleCancel))))
+	mux.Handle("POST /findings/{fp}/status", s.auth.Middleware(actions(http.HandlerFunc(s.handleFindingStatus))))
+	mux.Handle("POST /skills/{agent}/rollback", s.auth.Middleware(actions(http.HandlerFunc(s.handleSkillRollback))))
 
 	return securityHeaders(mux)
 }

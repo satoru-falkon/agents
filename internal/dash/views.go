@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 
 	"github.com/satoru-falkon/agents/internal/config"
@@ -11,16 +12,19 @@ import (
 )
 
 // Nav carries the chrome data every authenticated page needs: the CSRF
-// token for the logout form, and the scheduler's paused state for display.
-// Page view-models embed it so templates can reach .CSRFToken/.Paused
+// token for the logout form, the scheduler's paused state for display, and
+// any flash message queued by an operator action's redirect. Page
+// view-models embed it so templates can reach .CSRFToken/.Paused/.Msg
 // through Go's field promotion.
 type Nav struct {
 	CSRFToken string
 	Paused    bool
+	Msg       string
 }
 
 // navFor builds Nav from the request's resolved session (set by
-// Auth.Middleware) and the scheduler's current state.
+// Auth.Middleware), the scheduler's current state, and the ?msg= flash
+// query param an operator-action redirect may carry.
 func (s *Server) navFor(r *http.Request) Nav {
 	var csrf string
 	if sess := SessionFrom(r.Context()); sess != nil {
@@ -30,7 +34,7 @@ func (s *Server) navFor(r *http.Request) Nav {
 	if s.sc != nil {
 		paused = s.sc.Paused()
 	}
-	return Nav{CSRFToken: csrf, Paused: paused}
+	return Nav{CSRFToken: csrf, Paused: paused, Msg: r.URL.Query().Get("msg")}
 }
 
 // render executes the named page template. Errors during execution are
@@ -60,7 +64,8 @@ func (s *Server) issueURL(issueNumber int) string {
 
 type runsView struct {
 	Nav
-	Runs []store.RunRow
+	Runs   []store.RunRow
+	Groups []string
 }
 
 func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
@@ -69,7 +74,12 @@ func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	s.render(w, "runs.html", runsView{Nav: s.navFor(r), Runs: runs})
+	groups := make([]string, 0, len(s.dep.Config.Schedules))
+	for g := range s.dep.Config.Schedules {
+		groups = append(groups, g)
+	}
+	sort.Strings(groups)
+	s.render(w, "runs.html", runsView{Nav: s.navFor(r), Runs: runs, Groups: groups})
 }
 
 // --- /runs/{id} ---

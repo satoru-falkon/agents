@@ -134,3 +134,30 @@ pre {
 .error {
   color: #b91c1c;
 }
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.inline-form {
+  display: flex;
+  align-items: end;
+  gap: 0.4rem;
+  margin: 0;
+}
+
+.inline-form label {
+  display: block;
+  font-size: 0.85em;
+  color: var(--muted);
+}
+
+.flash {
+  padding: 0.5rem 1.5rem;
+  background: #dcfce7;
+  border-bottom: 1px solid var(--border);
+}

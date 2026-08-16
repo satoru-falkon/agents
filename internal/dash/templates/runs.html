@@ -9,6 +9,39 @@
 {{template "nav" .}}
 <main>
   <h1>Runs</h1>
+  <section class="actions">
+    <form method="POST" action="/actions/scan" class="inline-form">
+      <input type="hidden" name="csrf" value="{{.CSRFToken}}">
+      <label for="group">Group</label>
+      <select id="group" name="group">
+        {{range .Groups}}<option value="{{.}}">{{.}}</option>{{end}}
+      </select>
+      <label for="scope">Scope</label>
+      <select id="scope" name="scope">
+        <option value="">default</option>
+        <option value="diff">diff</option>
+        <option value="full">full</option>
+      </select>
+      <button type="submit">Trigger scan</button>
+    </form>
+
+    {{if .Paused}}
+    <form method="POST" action="/actions/resume" class="inline-form">
+      <input type="hidden" name="csrf" value="{{.CSRFToken}}">
+      <button type="submit">Resume scheduler</button>
+    </form>
+    {{else}}
+    <form method="POST" action="/actions/pause" class="inline-form">
+      <input type="hidden" name="csrf" value="{{.CSRFToken}}">
+      <button type="submit">Pause scheduler</button>
+    </form>
+    {{end}}
+
+    <form method="POST" action="/actions/cancel" class="inline-form">
+      <input type="hidden" name="csrf" value="{{.CSRFToken}}">
+      <button type="submit">Cancel active scan</button>
+    </form>
+  </section>
   <table>
     <thead>
       <tr>

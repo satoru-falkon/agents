@@ -16,8 +16,9 @@
 
   <h2>Revisions</h2>
   <table>
-    <thead><tr><th>Revision</th><th>Trigger</th><th>Created</th><th>Diff</th></tr></thead>
+    <thead><tr><th>Revision</th><th>Trigger</th><th>Created</th><th>Diff</th><th>Actions</th></tr></thead>
     <tbody>
+      {{$root := .}}
       {{range .Revisions}}
       <tr>
         <td>r{{.Revision}}</td>
@@ -30,6 +31,15 @@
             <pre>{{.Diff}}</pre>
           </details>
           {{else}}<em>none</em>{{end}}
+        </td>
+        <td>
+          {{if eq .Revision $root.Latest.Revision}}<em>current</em>{{else}}
+          <form method="POST" action="/skills/{{$root.Agent}}/rollback" class="inline-form">
+            <input type="hidden" name="csrf" value="{{$root.CSRFToken}}">
+            <input type="hidden" name="revision" value="{{.Revision}}">
+            <button type="submit">Roll back to r{{.Revision}}</button>
+          </form>
+          {{end}}
         </td>
       </tr>
       {{end}}
