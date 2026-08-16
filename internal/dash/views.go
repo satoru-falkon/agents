@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/satoru-falkon/agents/internal/config"
 	"github.com/satoru-falkon/agents/internal/store"
 )
 
@@ -212,16 +213,124 @@ func (s *Server) handleSkill(w http.ResponseWriter, r *http.Request) {
 
 // --- /config ---
 
+// The /config page must never render the raw config.Config struct: some
+// fields hold values that shouldn't reach the dashboard even though the
+// daemon holds them in memory (repo.clone_url can embed credentials, e.g.
+// https://x-access-token:<secret>@github.com/...) or are simply not
+// meant for display (per-agent timeout/fallback overrides). configDTO is
+// an explicit allowlist — every field the page shows is named here, so
+// adding a field to config.Config never silently exposes it; it has to be
+// added here on purpose. TestConfigPageOnlyExposesAllowlistedKeys pins the
+// exact key set at every level as a regression guard.
+type configDTO struct {
+	Repo      configRepoDTO              `json:"repo"`
+	GitHub    configGitHubDTO            `json:"github"`
+	Runners   map[string]string          `json:"runners"`
+	Defaults  configRunDefaultsDTO       `json:"defaults"`
+	Triage    configTriageDTO            `json:"triage"`
+	Agents    []configAgentDTO           `json:"agents"`
+	Schedules map[string]config.Schedule `json:"schedules"`
+	Scan      config.ScanConfig          `json:"scan"`
+	Skills    config.SkillsConfig        `json:"skills"`
+	Dashboard configDashboardDTO         `json:"dashboard"`
+	Retention config.RetentionConfig     `json:"retention"`
+}
+
+type configRepoDTO struct {
+	GitHub     string `json:"github"`
+	Path       string `json:"path"`
+	BaseBranch string `json:"base_branch"`
+	Fetch      bool   `json:"fetch"`
+}
+
+type configGitHubDTO struct {
+	TokenEnv            string   `json:"token_env"`
+	IssueLabels         []string `json:"issue_labels"`
+	SyncIntervalMinutes int      `json:"sync_interval_minutes"`
+}
+
+type configRunDefaultsDTO struct {
+	Runner         string `json:"runner"`
+	Model          string `json:"model"`
+	TimeoutMinutes int    `json:"timeout_minutes"`
+	FallbackRunner string `json:"fallback_runner"`
+	FallbackModel  string `json:"fallback_model"`
+}
+
+type configTriageDTO struct {
+	Runner         string `json:"runner"`
+	Model          string `json:"model"`
+	FallbackRunner string `json:"fallback_runner"`
+	FallbackModel  string `json:"fallback_model"`
+}
+
+type configAgentDTO struct {
+	Name    string `json:"name"`
+	Profile string `json:"profile"`
+	Group   string `json:"group"`
+	Runner  string `json:"runner"`
+	Model   string `json:"model"`
+}
+
+type configDashboardDTO struct {
+	Host            string `json:"host"`
+	Port            int    `json:"port"`
+	Origin          string `json:"origin"`
+	SessionTTLHours int    `json:"session_ttl_hours"`
+	CookieSecure    bool   `json:"cookie_secure"`
+}
+
+// newConfigDTO copies only the allowlisted fields out of c.
+func newConfigDTO(c config.Config) configDTO {
+	runners := make(map[string]string, len(c.Runners))
+	for name, r := range c.Runners {
+		runners[name] = r.Command
+	}
+	agents := make([]configAgentDTO, 0, len(c.Agents))
+	for _, a := range c.Agents {
+		agents = append(agents, configAgentDTO{
+			Name: a.Name, Profile: a.Profile, Group: a.ScheduleGroup, Runner: a.Runner, Model: a.Model,
+		})
+	}
+	schedules := make(map[string]config.Schedule, len(c.Schedules))
+	for name, s := range c.Schedules {
+		schedules[name] = s
+	}
+	return configDTO{
+		Repo: configRepoDTO{
+			GitHub: c.Repo.GitHub, Path: c.Repo.Path, BaseBranch: c.Repo.BaseBranch, Fetch: c.Repo.FetchEnabled(),
+		},
+		GitHub: configGitHubDTO{
+			TokenEnv: c.GitHub.TokenEnv, IssueLabels: c.GitHub.IssueLabels, SyncIntervalMinutes: c.GitHub.SyncIntervalMinutes,
+		},
+		Runners: runners,
+		Defaults: configRunDefaultsDTO{
+			Runner: c.Defaults.Runner, Model: c.Defaults.Model, TimeoutMinutes: c.Defaults.TimeoutMinutes,
+			FallbackRunner: c.Defaults.FallbackRunner, FallbackModel: c.Defaults.FallbackModel,
+		},
+		Triage: configTriageDTO{
+			Runner: c.Triage.Runner, Model: c.Triage.Model,
+			FallbackRunner: c.Triage.FallbackRunner, FallbackModel: c.Triage.FallbackModel,
+		},
+		Agents:    agents,
+		Schedules: schedules,
+		Scan:      c.Scan,
+		Skills:    c.Skills,
+		Dashboard: configDashboardDTO{
+			Host: c.Dashboard.Host, Port: c.Dashboard.Port, Origin: c.Dashboard.Origin,
+			SessionTTLHours: c.Dashboard.SessionTTLHours, CookieSecure: c.Dashboard.CookieSecure,
+		},
+		Retention: c.Retention,
+	}
+}
+
 type configView struct {
 	Nav
 	JSON string
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
-	// Config never holds a secret's value, only the env var NAME
-	// (GitHub.TokenEnv) that the daemon reads it from at startup — so a
-	// plain marshal of the config can never leak a token value.
-	b, err := json.MarshalIndent(s.dep.Config, "", "  ")
+	b, err := json.MarshalIndent(newConfigDTO(s.dep.Config), "", "  ")
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return

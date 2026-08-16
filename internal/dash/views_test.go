@@ -1,6 +1,8 @@
 package dash
 
 import (
+	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -220,6 +222,132 @@ func TestConfigPageShowsTokenEnvNameNotValue(t *testing.T) {
 	if strings.Contains(body, "sekret-value") {
 		t.Fatal("body leaked the planted env VALUE")
 	}
+}
+
+// extractConfigJSON pulls the JSON text out of the <pre class="config-json">
+// block and HTML-unescapes it (html/template escapes the quotes to &#34;
+// when rendering into a <pre>).
+func extractConfigJSON(t *testing.T, body string) string {
+	t.Helper()
+	const open = `<pre class="config-json">`
+	start := strings.Index(body, open)
+	if start < 0 {
+		t.Fatalf("config-json <pre> block not found: %s", body)
+	}
+	start += len(open)
+	end := strings.Index(body[start:], "</pre>")
+	if end < 0 {
+		t.Fatalf("config-json <pre> block not closed: %s", body)
+	}
+	return html.UnescapeString(body[start : start+end])
+}
+
+// assertExactKeys fails the test unless m's key set is exactly want — a
+// canary so that adding a field to config.Config (or one of its nested
+// structs) without also updating the /config allowlist DTO fails a test
+// instead of silently leaking onto the dashboard.
+func assertExactKeys(t *testing.T, label string, m map[string]json.RawMessage, want []string) {
+	t.Helper()
+	wantSet := make(map[string]bool, len(want))
+	for _, k := range want {
+		wantSet[k] = true
+	}
+	got := make([]string, 0, len(m))
+	for k := range m {
+		got = append(got, k)
+		if !wantSet[k] {
+			t.Fatalf("%s: unexpected key %q; got keys=%v, want=%v", label, k, got, want)
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%s: key count = %d, want %d; got keys=%v, want=%v", label, len(got), len(want), got, want)
+	}
+}
+
+// TestConfigPageOnlyExposesAllowlistedKeys is the canary from the review:
+// /config must render an explicit allowlist DTO, not the raw config.Config
+// struct, so fields like repo.clone_url (which can embed credentials, e.g.
+// https://x-access-token:<secret>@github.com/...) or extra per-agent
+// fallback settings never reach the page even though the daemon holds them
+// in memory.
+func TestConfigPageOnlyExposesAllowlistedKeys(t *testing.T) {
+	dep := testDeployment(t)
+	dep.Config.Repo.CloneURL = "https://x-access-token:should-not-appear@github.com/acme/webapp.git"
+	dep.Config.Repo.Path = "/repo"
+	dep.Config.Repo.BaseBranch = "main"
+	dep.Config.Runners = map[string]config.RunnerCmd{"opencode": {Command: "opencode"}}
+	dep.Config.Defaults = config.Defaults{Runner: "opencode", Model: "provider/cheap", TimeoutMinutes: 20,
+		FallbackRunner: "claude", FallbackModel: "provider/fallback"}
+	dep.Config.Triage = config.Triage{Runner: "opencode", Model: "provider/strong",
+		FallbackRunner: "claude", FallbackModel: "provider/fallback"}
+	dep.Config.Agents[0].Runner = "opencode"
+	dep.Config.Agents[0].Model = "provider/cheap"
+	dep.Config.Agents[0].Profile = "agents/security.md"
+	dep.Config.Agents[0].TimeoutMinutes = 15
+	dep.Config.Agents[0].FallbackRunner = "claude"
+	dep.Config.Agents[0].FallbackModel = "provider/fallback"
+	dep.Config.Schedules = map[string]config.Schedule{"regular": {Cron: "0 6 * * *", Scope: "diff"}}
+	dep.Config.Scan = config.ScanConfig{MaxParallelAgents: 3, MaxFindingsPerAgentPerRun: 10}
+	dep.Config.Skills = config.SkillsConfig{GitCommit: true, MaxBytes: 32768}
+	dep.Config.Retention = config.RetentionConfig{FinishedRunDays: 30}
+
+	srv, _ := newTestDashServer(t, dep)
+	cookie := loginCookie(t, srv)
+	rec := get(srv, cookie, "/config")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, "should-not-appear") {
+		t.Fatal("config page leaked repo.clone_url credentials")
+	}
+
+	raw := extractConfigJSON(t, body)
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &top); err != nil {
+		t.Fatalf("config JSON did not parse: %v\n%s", err, raw)
+	}
+	assertExactKeys(t, "top-level", top,
+		[]string{"repo", "github", "runners", "defaults", "triage", "agents", "schedules", "scan", "skills", "dashboard", "retention"})
+
+	var repo map[string]json.RawMessage
+	if err := json.Unmarshal(top["repo"], &repo); err != nil {
+		t.Fatal(err)
+	}
+	assertExactKeys(t, "repo", repo, []string{"github", "path", "base_branch", "fetch"})
+
+	var gh map[string]json.RawMessage
+	if err := json.Unmarshal(top["github"], &gh); err != nil {
+		t.Fatal(err)
+	}
+	assertExactKeys(t, "github", gh, []string{"token_env", "issue_labels", "sync_interval_minutes"})
+
+	var agents []map[string]json.RawMessage
+	if err := json.Unmarshal(top["agents"], &agents); err != nil {
+		t.Fatal(err)
+	}
+	if len(agents) != 1 {
+		t.Fatalf("agents length = %d, want 1", len(agents))
+	}
+	assertExactKeys(t, "agents[0]", agents[0], []string{"name", "profile", "group", "runner", "model"})
+
+	var defaults map[string]json.RawMessage
+	if err := json.Unmarshal(top["defaults"], &defaults); err != nil {
+		t.Fatal(err)
+	}
+	assertExactKeys(t, "defaults", defaults, []string{"runner", "model", "timeout_minutes", "fallback_runner", "fallback_model"})
+
+	var triage map[string]json.RawMessage
+	if err := json.Unmarshal(top["triage"], &triage); err != nil {
+		t.Fatal(err)
+	}
+	assertExactKeys(t, "triage", triage, []string{"runner", "model", "fallback_runner", "fallback_model"})
+
+	var dashboard map[string]json.RawMessage
+	if err := json.Unmarshal(top["dashboard"], &dashboard); err != nil {
+		t.Fatal(err)
+	}
+	assertExactKeys(t, "dashboard", dashboard, []string{"host", "port", "origin", "session_ttl_hours", "cookie_secure"})
 }
 
 func TestSecurityHeadersOnEveryResponse(t *testing.T) {

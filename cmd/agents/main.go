@@ -63,13 +63,23 @@ func main() {
 			fatal(err)
 		}
 
+		// gctx is shared by both goroutines so a failure in either one
+		// cancels the other: without this, if e.g. the dashboard fails to
+		// bind its port, the scheduler goroutine keeps running against
+		// the original (never-canceled) ctx and wg.Wait below blocks
+		// forever, leaving the process silently degraded (scheduler up,
+		// dashboard down) instead of exiting with the error that caused it.
+		gctx, gcancel := context.WithCancel(ctx)
+		defer gcancel()
+
 		var wg sync.WaitGroup
 		errCh := make(chan error, 2)
 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := sc.Start(ctx); err != nil {
+			defer gcancel()
+			if err := sc.Start(gctx); err != nil {
 				errCh <- fmt.Errorf("scheduler: %w", err)
 			}
 		}()
@@ -77,7 +87,8 @@ func main() {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := srv.ListenAndServe(ctx); err != nil {
+			defer gcancel()
+			if err := srv.ListenAndServe(gctx); err != nil {
 				errCh <- fmt.Errorf("dashboard: %w", err)
 			}
 		}()
