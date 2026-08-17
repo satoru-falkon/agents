@@ -31,6 +31,12 @@ agents scan --deployment .
 for CI, or for anyone who'd rather drive scheduling from system cron than
 the engine's own scheduler (see below).
 
+## Run with Docker
+
+To run `agents` in a container, see [deploy/README.md](deploy/README.md) for a
+quick walkthrough. The image includes the `claude` and `opencode` CLIs so
+agents can invoke them — just pass your API keys via environment variables.
+
 ## Two ways to point at your repo
 
 The engine needs a local checkout to scan. `config.json`'s `repo` section
