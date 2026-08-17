@@ -51,6 +51,17 @@ func main() {
 		dir := fs.String("deployment", "", "deployment directory (required)")
 		fs.Parse(os.Args[2:])
 		dep := mustLoad(*dir)
+
+		// Once the first Ctrl-C/SIGTERM cancels ctx and graceful shutdown
+		// starts below, release the signal notification registered by
+		// NotifyContext so a second Ctrl-C hits the default Go runtime
+		// behavior (immediate exit) instead of being captured again and
+		// swallowed while shutdown is still in progress.
+		go func() {
+			<-ctx.Done()
+			stop()
+		}()
+
 		env, closeEnv, err := scan.BuildEnv(ctx, dep)
 		if err != nil {
 			fatal(err)

@@ -26,6 +26,14 @@ type Server struct {
 	auth *Auth
 	hub  *sseHub
 
+	// shutdown is closed by ListenAndServe right before it calls
+	// httpSrv.Shutdown, so every open handleEvents stream (which otherwise
+	// blocks forever on its request context, only canceled by the client
+	// disconnecting) observes it and returns immediately instead of making
+	// Shutdown wait out its whole timeout for a connection that was never
+	// going to close on its own.
+	shutdown chan struct{}
+
 	httpSrv *http.Server
 }
 
@@ -39,11 +47,12 @@ func New(st *store.Store, dep *config.Deployment, sc *sched.Sched) (*Server, err
 		return nil, errors.New("dash.New: deployment is required")
 	}
 	return &Server{
-		st:   st,
-		dep:  dep,
-		sc:   sc,
-		auth: &Auth{St: st, Cfg: dep.Config.Dashboard},
-		hub:  newSSEHub(),
+		st:       st,
+		dep:      dep,
+		sc:       sc,
+		auth:     &Auth{St: st, Cfg: dep.Config.Dashboard},
+		hub:      newSSEHub(),
+		shutdown: make(chan struct{}),
 	}, nil
 }
 
@@ -126,9 +135,26 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 
 	select {
 	case <-ctx.Done():
+		// Unblock every open /events stream before asking http.Server to
+		// shut down: handleEvents otherwise only returns when its request
+		// context is canceled, which Shutdown does not do for a connection
+		// it considers active, so a single open SSE client would make
+		// Shutdown block for the full 10s below every time.
+		close(s.shutdown)
+
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return s.httpSrv.Shutdown(shutdownCtx)
+		err := s.httpSrv.Shutdown(shutdownCtx)
+		if err != nil && errors.Is(err, context.DeadlineExceeded) {
+			// Shutdown still timed out (e.g. a handler wedged on something
+			// other than the shutdown signal above): force-close remaining
+			// connections rather than propagate a deadline error up as a
+			// process failure — the process is stopping either way, and
+			// this is a clean stop, not an error.
+			_ = s.httpSrv.Close()
+			return nil
+		}
+		return err
 	case err := <-errCh:
 		return err
 	}

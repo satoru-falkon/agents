@@ -150,6 +150,36 @@ func (c *Config) Validate(dir string) error {
 	if c.Defaults.TimeoutMinutes <= 0 {
 		c.Defaults.TimeoutMinutes = 20
 	}
+	if c.GitHub.SyncIntervalMinutes <= 0 {
+		c.GitHub.SyncIntervalMinutes = 15
+	}
+	// Dashboard defaults. Host and SessionTTLHours are defaulted
+	// unconditionally, even for scan-only deployments that never call
+	// `agents serve`, since Validate is shared by every entrypoint and a
+	// zero SessionTTLHours would otherwise mean a login session that
+	// expires the instant it's created (an infinite login loop) the moment
+	// someone does run serve against this config. Port and Origin default
+	// off of each other: an unset Port becomes the well-known dashboard
+	// port, and an unset Origin is derived from Host/Port so a scan-only
+	// config that never mentions "dashboard" still loads with a coherent
+	// one.
+	if c.Dashboard.Host == "" {
+		c.Dashboard.Host = "127.0.0.1"
+	}
+	if c.Dashboard.SessionTTLHours <= 0 {
+		c.Dashboard.SessionTTLHours = 24
+	}
+	if c.Dashboard.Port == 0 {
+		c.Dashboard.Port = 46180
+	}
+	if c.Dashboard.Origin == "" {
+		// Always 127.0.0.1, not c.Dashboard.Host: Host may be "0.0.0.0" (bind
+		// all interfaces, e.g. inside a container), which is not an address a
+		// browser can be pointed at. Origin needs a browsable default, so it
+		// always falls back to loopback regardless of what Host is bound to;
+		// anyone exposing the dashboard externally sets Origin explicitly.
+		c.Dashboard.Origin = fmt.Sprintf("http://127.0.0.1:%d", c.Dashboard.Port)
+	}
 	if len(c.GitHub.IssueLabels) == 0 {
 		return fmt.Errorf("github.issue_labels: at least one label required")
 	}

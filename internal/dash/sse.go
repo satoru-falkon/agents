@@ -171,6 +171,14 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			// ch from the hub so it stops receiving broadcasts, and this
 			// goroutine returns, so nothing leaks.
 			return
+		case <-s.shutdown:
+			// Server is shutting down. r.Context() is not canceled by
+			// httpSrv.Shutdown for a connection it considers active, so
+			// without this case an open stream would never return on its
+			// own and Shutdown would block for its full timeout waiting on
+			// it. s.shutdown is closed once, right before Shutdown is
+			// called, so every open stream observes it here and returns.
+			return
 		case <-ch:
 			if _, err := fmt.Fprint(w, "event: changed\ndata: {}\n\n"); err != nil {
 				return

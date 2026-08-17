@@ -183,6 +183,68 @@ func TestValidateNumericDefaultsApplied(t *testing.T) {
 	}
 }
 
+func TestValidateDashboardDefaultsAppliedWhenSectionOmitted(t *testing.T) {
+	dir := t.TempDir()
+	copyDir(t, filepath.Join("testdata", "basic"), dir)
+	rewrite(t, filepath.Join(dir, "config.json"),
+		`"dashboard": { "host": "127.0.0.1", "port": 46180, "origin": "http://127.0.0.1:46180", "session_ttl_hours": 24, "cookie_secure": false },`,
+		"")
+
+	d, err := Load(dir)
+	if err != nil {
+		t.Fatalf("expected load to succeed with the dashboard section omitted, got %v", err)
+	}
+	dashCfg := d.Config.Dashboard
+	if dashCfg.Host != "127.0.0.1" {
+		t.Fatalf("dashboard.host = %q, want 127.0.0.1", dashCfg.Host)
+	}
+	if dashCfg.SessionTTLHours != 24 {
+		t.Fatalf("dashboard.session_ttl_hours = %d, want 24 (a 0 here creates instantly-expired sessions)", dashCfg.SessionTTLHours)
+	}
+	if dashCfg.Port != 46180 {
+		t.Fatalf("dashboard.port = %d, want 46180", dashCfg.Port)
+	}
+	if dashCfg.Origin != "http://127.0.0.1:46180" {
+		t.Fatalf("dashboard.origin = %q, want http://127.0.0.1:46180", dashCfg.Origin)
+	}
+	if dashCfg.CookieSecure {
+		t.Fatalf("dashboard.cookie_secure = true, want false (zero value)")
+	}
+}
+
+func TestValidateDashboardOriginDefaultFollowsPort(t *testing.T) {
+	dir := t.TempDir()
+	copyDir(t, filepath.Join("testdata", "basic"), dir)
+	rewrite(t, filepath.Join(dir, "config.json"),
+		`"dashboard": { "host": "127.0.0.1", "port": 46180, "origin": "http://127.0.0.1:46180", "session_ttl_hours": 24, "cookie_secure": false },`,
+		`"dashboard": { "port": 9000 },`)
+
+	d, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Config.Dashboard.Port != 9000 {
+		t.Fatalf("dashboard.port = %d, want 9000 (explicit value preserved)", d.Config.Dashboard.Port)
+	}
+	if d.Config.Dashboard.Origin != "http://127.0.0.1:9000" {
+		t.Fatalf("dashboard.origin = %q, want http://127.0.0.1:9000 (derived from the explicit port)", d.Config.Dashboard.Origin)
+	}
+}
+
+func TestValidateGitHubSyncIntervalDefault(t *testing.T) {
+	dir := t.TempDir()
+	copyDir(t, filepath.Join("testdata", "basic"), dir)
+	rewrite(t, filepath.Join(dir, "config.json"), `"sync_interval_minutes": 15`, `"sync_interval_minutes": 0`)
+
+	d, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Config.GitHub.SyncIntervalMinutes != 15 {
+		t.Fatalf("github.sync_interval_minutes = %d, want 15", d.Config.GitHub.SyncIntervalMinutes)
+	}
+}
+
 func TestFetchEnabledDefault(t *testing.T) {
 	var r RepoConfig
 	if !r.FetchEnabled() {
