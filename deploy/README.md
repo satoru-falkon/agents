@@ -44,8 +44,13 @@ cd deploy
    ```bash
    read -s AGENTS_ADMIN_PASSWORD
    export AGENTS_ADMIN_PASSWORD
-   docker compose run --rm agents admin create admin --deployment /deployment
+   docker compose run --rm -e AGENTS_ADMIN_PASSWORD agents admin create admin --deployment /deployment
    ```
+   `compose.yaml`'s `environment:` block only passes through the vars it
+   lists (the ones from `.env`); `AGENTS_ADMIN_PASSWORD` isn't one of them,
+   so exporting it in your shell alone doesn't reach the container —
+   `-e AGENTS_ADMIN_PASSWORD` on the `run` command is what actually forwards
+   it.
 
 7. **Start the service**:
    ```bash

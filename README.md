@@ -57,19 +57,59 @@ never affected by a concurrent push.
 
 ## Running on a schedule
 
-`agents scan` does one run and exits, so pair it with your own scheduler —
-cron, systemd timers, a CI pipeline — however you already run periodic jobs:
+```sh
+agents serve --deployment /path/to/my-deployment
+```
+
+`agents serve` runs the engine as a long-lived daemon: a built-in scheduler
+that fires each `schedules` entry on its `cron` expression — scope `diff`,
+to scan only files changed since the group's last successful run, or
+`full`, to scan everything — plus the embedded dashboard described below.
+It's the easiest way to run `agents` continuously: one process, one thing to
+keep alive, nothing else to wire up.
+
+If you'd rather drive scheduling yourself — system cron, systemd timers, a
+CI pipeline — `agents scan` does one run and exits, and `schedules[*].cron`
+is metadata only (your own scheduler is what actually fires the runs):
 
 ```cron
 0 6,18 * * * agents scan --deployment /path/to/my-deployment
 ```
 
-`config.json`'s `schedules` map is metadata for this: each entry names a
-`cron` expression (informational — nothing in the engine reads it yet) and a
-`scope` (`diff`, to scan only files changed since the group's last
-successful run, or `full`, to scan everything). Pass `--group <name>` to
-pick which schedule's agents and scope to use, and `--scope` to override the
-scope for one run.
+Pass `--group <name>` to pick which schedule's agents and scope to use, and
+`--scope` to override the scope for one run.
+
+## Dashboard
+
+`agents serve` also exposes a small, no-JS-framework web UI for watching and
+operating the daemon. `config.json`'s `dashboard` section controls it:
+`host`/`port` say where it binds (default `127.0.0.1:46180`), and `origin`
+is the external URL it tells itself it's reachable at, used for cookie/CSRF
+checks — set it to whatever a browser will actually type in, e.g. behind a
+reverse proxy.
+
+Create the first login before you connect:
+
+```sh
+agents admin create <username> --deployment /path/to/my-deployment
+```
+
+then open `dashboard.origin` in a browser, log in, and you'll find:
+
+- **Runs** — the run list and per-run detail, with live progress over SSE
+  while a scan is in flight, plus buttons to trigger a scan on demand or
+  pause/resume/cancel a schedule group.
+- **Findings** — every filed finding and its status, with a button to mark
+  it `false_positive` or re-file it as `filed` without leaving the browser.
+- **Skills** — each agent's current skill file and its revision history,
+  with a rollback action.
+- **Config** and **Audit** — a read-only view of the loaded configuration,
+  and a log of every operator action taken through the dashboard.
+
+Marking a finding `false_positive` from the dashboard feeds the same
+feedback signal as closing its GitHub issue *not planned* — it's still the
+learning loop described next: the fingerprint is blocked and the next
+scan's retrospective step rewrites the agent's skill file accordingly.
 
 ## The feedback loop
 
@@ -96,5 +136,4 @@ otherwise.
 
 See [`docs/specs/2026-08-15-scanner-engine-design.md`](docs/specs/2026-08-15-scanner-engine-design.md)
 for the full design: architecture, config schema, runner abstraction,
-dedup/filing/retrospective algorithms, and the dashboard planned for a later
-release.
+dedup/filing/retrospective algorithms, and the dashboard.
