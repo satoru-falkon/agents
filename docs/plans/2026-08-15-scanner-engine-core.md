@@ -35,7 +35,7 @@
 - [ ] **Step 1: Scaffold module**
 
 ```bash
-cd /home/matias/coding/opensource/agents
+cd /path/to/agents
 go mod init github.com/satoru-falkon/agents
 printf '/agents\n*.sqlite\n' > .gitignore
 go get github.com/robfig/cron/v3 modernc.org/sqlite
