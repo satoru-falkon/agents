@@ -32,6 +32,20 @@ func adminUsername(r *http.Request) string {
 	return ""
 }
 
+// agentConfigured reports whether agent names a configured agent. It must
+// be checked before the {agent} URL segment is used for anything else —
+// GetSkillRevision alone doesn't guarantee agent is real (a stray
+// skill_revisions row for an unconfigured/removed agent, or simply an
+// attacker-supplied value, would otherwise reach filepath.Join unchecked).
+func (s *Server) agentConfigured(agent string) bool {
+	for _, a := range s.dep.Config.Agents {
+		if a.Name == agent {
+			return true
+		}
+	}
+	return false
+}
+
 // redirectWithMsg 303-redirects to path, attaching msg as the ?msg= flash
 // query param the shared nav chrome renders (see Nav.Msg / navFor).
 func redirectWithMsg(w http.ResponseWriter, r *http.Request, path, msg string) {
@@ -142,6 +156,10 @@ func (s *Server) handleFindingStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSkillRollback(w http.ResponseWriter, r *http.Request) {
 	agent := r.PathValue("agent")
+	if !s.agentConfigured(agent) {
+		http.NotFound(w, r)
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -162,17 +180,23 @@ func (s *Server) handleSkillRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Write the store before the file: a DB failure here must not leave a
+	// file on disk that no revision history agrees with. The opposite
+	// failure (DB write succeeds, file write fails) is the benign
+	// direction — the new revision row still records the rollback's
+	// intent, and the next retrospective or rollback simply rewrites
+	// SKILL.md from the store to match it.
+	if _, err := s.st.AddSkillRevision(agent, rev.Content, "", "rollback"); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
 	skillPath := filepath.Join(s.dep.Dir, "skills", agent, "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(skillPath), 0o755); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 	if err := os.WriteFile(skillPath, []byte(rev.Content), 0o644); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-
-	if _, err := s.st.AddSkillRevision(agent, rev.Content, "", "rollback"); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}

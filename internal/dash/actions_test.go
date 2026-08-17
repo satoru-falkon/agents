@@ -442,6 +442,60 @@ func TestSkillRollbackUnknownRevision404(t *testing.T) {
 	}
 }
 
+// TestSkillRollbackUnconfiguredAgent404 is the allowlist regression test:
+// an {agent} URL segment that names no configured agent must 404 before
+// ever reaching the filesystem, even if a skill_revisions row happens to
+// exist under that name (e.g. a stray row from a since-removed agent).
+func TestSkillRollbackUnconfiguredAgent404(t *testing.T) {
+	srv, st := newActionsTestServer(t)
+	cookie, csrf := loginSession(t, srv)
+
+	// A revision row exists for "ghost-agent" even though it's not in
+	// config.Agents — proves GetSkillRevision succeeding is not enough on
+	// its own to authorize the rollback.
+	if _, err := st.AddSkillRevision("ghost-agent", "should never reach disk", "", "initial"); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := postForm(srv, cookie, "/skills/ghost-agent/rollback", url.Values{"revision": {"1"}, "csrf": {csrf}})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404; body=%s", rec.Code, rec.Body.String())
+	}
+
+	if _, err := os.Stat(filepath.Join(srv.dep.Dir, "skills", "ghost-agent")); !os.IsNotExist(err) {
+		t.Fatalf("skills/ghost-agent must not exist, stat err = %v", err)
+	}
+}
+
+// TestSkillRollbackPathTraversalAgent404 covers the literal path-traversal
+// shape the review flagged: an {agent} segment containing "..". Go's
+// http.ServeMux cleans "." / ".." out of the request path before routing
+// (redirecting to the cleaned path), so this never even reaches our
+// handler's allowlist check — but the end-to-end guarantee (no rollback,
+// nothing written outside skills/) is what matters, so it's asserted here
+// rather than assumed.
+func TestSkillRollbackPathTraversalAgent404(t *testing.T) {
+	srv, _ := newActionsTestServer(t)
+	cookie, csrf := loginSession(t, srv)
+
+	req := httptest.NewRequest(http.MethodPost, "/skills/../evil/rollback",
+		strings.NewReader(url.Values{"revision": {"1"}, "csrf": {csrf}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code == http.StatusOK || rec.Code == http.StatusSeeOther {
+		t.Fatalf("status = %d, want a rejection (404 or a redirect to cleaned path), not success; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Nothing must have been written outside the deployment's skills/ dir
+	// (in particular, no SKILL.md sibling to the deployment dir itself).
+	if _, err := os.Stat(filepath.Join(filepath.Dir(srv.dep.Dir), "evil")); !os.IsNotExist(err) {
+		t.Fatalf("path traversal escaped the deployment dir, stat err = %v", err)
+	}
+}
+
 // TestSkillRollbackGitCommitNonFatal exercises the git-commit path (Skills.
 // GitCommit=true) against a deployment dir that is deliberately NOT a git
 // repo, confirming the commit failure is swallowed (stderr only) rather than
