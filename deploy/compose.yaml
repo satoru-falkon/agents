@@ -4,7 +4,9 @@ services:
     restart: unless-stopped
     environment:
       AGENTS_GITHUB_TOKEN: ${AGENTS_GITHUB_TOKEN:?set in .env}
-      # keys for your model providers, e.g. OPENROUTER_API_KEY / ANTHROPIC_API_KEY
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      # add other model provider keys the same way, e.g. CLAUDE_API_KEY, etc.
     volumes:
       - ./deployment:/deployment            # config.json, agents/, skills/, var/
       # path mode: mount an existing clone and set "repo": {"path": "/repo", "fetch": false}
