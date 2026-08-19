@@ -22,6 +22,16 @@ func TestOpenMigrateIdempotent(t *testing.T) {
 	}
 }
 
+func TestOpenCreatesParentDir(t *testing.T) {
+	// var/ is gitignored in deployments, so the first run must create it.
+	p := filepath.Join(t.TempDir(), "var", "agents.sqlite")
+	s, err := Open(p)
+	if err != nil {
+		t.Fatalf("Open with missing parent dir: %v", err)
+	}
+	s.Close()
+}
+
 func TestKV(t *testing.T) {
 	s, _ := Open(filepath.Join(t.TempDir(), "a.sqlite"))
 	defer s.Close()
