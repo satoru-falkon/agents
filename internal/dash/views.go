@@ -21,6 +21,7 @@ type Nav struct {
 	Paused    bool
 	Msg       string
 	Work      bool
+	Scan      bool
 }
 
 // navFor builds Nav from the request's resolved session (set by
@@ -36,7 +37,7 @@ func (s *Server) navFor(r *http.Request) Nav {
 		paused = s.sc.Paused()
 	}
 	return Nav{CSRFToken: csrf, Paused: paused, Msg: r.URL.Query().Get("msg"),
-		Work: s.dep.Config.WorkEnabled()}
+		Work: s.dep.Config.WorkEnabled(), Scan: s.dep.Config.ScanEnabled()}
 }
 
 // render executes the named page template. Errors during execution are
@@ -71,6 +72,12 @@ type runsView struct {
 }
 
 func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
+	// A work-only deployment has no scan runs, so the Runs page would always
+	// be empty. Send the operator straight to the useful page.
+	if !s.dep.Config.ScanEnabled() && s.dep.Config.WorkEnabled() {
+		http.Redirect(w, r, "/jobs", http.StatusFound)
+		return
+	}
 	runs, err := s.st.ListRuns(100)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
