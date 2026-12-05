@@ -10,12 +10,14 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/satoru-falkon/agents/internal/config"
 	"github.com/satoru-falkon/agents/internal/dash"
 	"github.com/satoru-falkon/agents/internal/scan"
 	"github.com/satoru-falkon/agents/internal/sched"
 	"github.com/satoru-falkon/agents/internal/store"
+	"github.com/satoru-falkon/agents/internal/work"
 	"golang.org/x/term"
 )
 
@@ -84,7 +86,29 @@ func main() {
 		defer gcancel()
 
 		var wg sync.WaitGroup
-		errCh := make(chan error, 2)
+		errCh := make(chan error, 3)
+
+		var workInterval time.Duration
+		if dep.Config.WorkEnabled() {
+			wc := dep.Config.Work()
+			labels := []string{wc.QueueLabel, wc.InProgressLabel, wc.NeedsInfoLabel, wc.BlockedLabel}
+			if err := env.GH.EnsureLabels(gctx, labels); err != nil {
+				fmt.Fprintf(os.Stderr, "work labels: %v (continuing)\n", err)
+			}
+			worker, err := work.New(env)
+			if err != nil {
+				fatal(err)
+			}
+			workInterval = time.Duration(wc.PollMinutes) * time.Minute
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer gcancel()
+				if err := worker.Loop(gctx, workInterval); err != nil && gctx.Err() == nil {
+					errCh <- fmt.Errorf("work: %w", err)
+				}
+			}()
+		}
 
 		wg.Add(1)
 		go func() {
@@ -104,8 +128,8 @@ func main() {
 			}
 		}()
 
-		fmt.Printf("agents serve: scheduler running (%d groups), dashboard on http://%s:%d, Ctrl-C to stop\n",
-			len(dep.Config.Schedules), dep.Config.Dashboard.Host, dep.Config.Dashboard.Port)
+		fmt.Printf("agents serve: %d scan group(s), work mode %v, dashboard on http://%s:%d, Ctrl-C to stop\n",
+			len(dep.Config.Schedules), dep.Config.WorkEnabled(), dep.Config.Dashboard.Host, dep.Config.Dashboard.Port)
 
 		wg.Wait()
 		close(errCh)
@@ -113,6 +137,64 @@ func main() {
 			if err != nil {
 				fatal(err)
 			}
+		}
+	case "work":
+		fs := flag.NewFlagSet("work", flag.ExitOnError)
+		dir := fs.String("deployment", "", "deployment directory (required)")
+		once := fs.Bool("once", false, "process at most one queued issue and exit")
+		issueNumber := fs.Int("issue", 0, "process exactly this issue number and exit")
+		fresh := fs.Bool("fresh", false, "with --issue: discard the stored job checkpoint and start over")
+		from := fs.String("from", "", "with --issue: resume at this state (queued|planning|reviewing_plan|implementing|validating|reviewing_change|publishing)")
+		fs.Parse(os.Args[2:])
+		dep := mustLoad(*dir)
+		if !dep.Config.WorkEnabled() {
+			fatal(fmt.Errorf("work mode is not enabled in %s/config.json", *dir))
+		}
+		env, closeEnv, err := scan.BuildEnv(ctx, dep)
+		if err != nil {
+			fatal(err)
+		}
+		defer closeEnv()
+		wc := dep.Config.Work()
+		if err := env.GH.EnsureLabels(ctx,
+			[]string{wc.QueueLabel, wc.InProgressLabel, wc.NeedsInfoLabel, wc.BlockedLabel}); err != nil {
+			fmt.Fprintf(os.Stderr, "work labels: %v (continuing)\n", err)
+		}
+		worker, err := work.New(env)
+		if err != nil {
+			fatal(err)
+		}
+		if *issueNumber > 0 {
+			if *fresh {
+				if err := env.Store.ResetJob(*issueNumber); err != nil {
+					fatal(err)
+				}
+			}
+			if *from != "" {
+				if err := env.Store.SetJobState(*issueNumber, *from); err != nil {
+					fatal(err)
+				}
+			}
+			if err := worker.ProcessIssue(ctx, *issueNumber); err != nil {
+				fatal(err)
+			}
+			fmt.Printf("issue #%d finished\n", *issueNumber)
+			return
+		}
+		if *once {
+			issue, err := worker.RunOnce(ctx)
+			if err != nil {
+				fatal(err)
+			}
+			if issue == nil {
+				fmt.Println("queue empty")
+			} else {
+				fmt.Printf("issue #%d finished\n", issue.Number)
+			}
+			return
+		}
+		if err := worker.Loop(ctx, time.Duration(wc.PollMinutes)*time.Minute); err != nil && ctx.Err() == nil {
+			fatal(err)
 		}
 	case "validate":
 		fs := flag.NewFlagSet("validate", flag.ExitOnError)
@@ -217,8 +299,9 @@ func fatal(err error) {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `usage: agents <scan|serve|validate|admin|version> [flags]
+	fmt.Fprintln(os.Stderr, `usage: agents <scan|work|serve|validate|admin|version> [flags]
   scan     --deployment <dir> [--group g] [--scope diff|full] [--agent name]
+  work     --deployment <dir> [--once] [--issue N [--fresh|--from state]]
   serve    --deployment <dir>
   validate --deployment <dir>
   admin    create <username> --deployment <dir>

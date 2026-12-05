@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -29,6 +30,49 @@ type Config struct {
 	Skills    SkillsConfig         `json:"skills"`
 	Dashboard DashboardConfig      `json:"dashboard"`
 	Retention RetentionConfig      `json:"retention"`
+	Modes     ModesConfig          `json:"modes"`
+}
+
+// ModesConfig selects which workflows a deployment runs. Scan is enabled by
+// the presence of agents; work is enabled explicitly here.
+type ModesConfig struct {
+	Work *WorkConfig `json:"work,omitempty"`
+}
+
+// WorkConfig turns a labeled GitHub issue into a branch, an implementation,
+// validation evidence, and a draft pull request.
+type WorkConfig struct {
+	Enabled              bool          `json:"enabled"`
+	QueueLabel           string        `json:"queue_label"`
+	InProgressLabel      string        `json:"in_progress_label"`
+	NeedsInfoLabel       string        `json:"needs_info_label"`
+	BlockedLabel         string        `json:"blocked_label"`
+	PollMinutes          int           `json:"poll_minutes"`
+	BranchPrefix         string        `json:"branch_prefix"`
+	WorktreeDir          string        `json:"worktree_dir"`
+	BaseBranch           string        `json:"base_branch"`
+	ValidationCommands   []string      `json:"validation_commands"`
+	Attribution          string        `json:"attribution"`
+	GitUserName          string        `json:"git_user_name"`
+	GitUserEmail         string        `json:"git_user_email"`
+	Profiles             []WorkProfile `json:"profiles"`
+	DraftPR              bool          `json:"draft_pr"`
+	MaxAttempts          int           `json:"max_attempts"`
+	TimeoutMinutes       int           `json:"timeout_minutes"`
+	ReviewTimeoutMinutes int           `json:"review_timeout_minutes"`
+	PlanReviewProfiles   int           `json:"plan_review_profiles"`
+	ChangeReviewProfiles int           `json:"change_review_profiles"`
+}
+
+// WorkProfile is a deployment-owned reviewer/worker profile. Phases are
+// triage, plan_review, and risk_review. When is empty for an always-on
+// profile; otherwise every entry is a regular expression tested against the
+// issue title, body, acceptance criteria, and plan.
+type WorkProfile struct {
+	ID     string   `json:"id"`
+	File   string   `json:"file"`
+	Phases []string `json:"phases"`
+	When   []string `json:"when,omitempty"`
 }
 
 type RepoConfig struct {
@@ -180,43 +224,51 @@ func (c *Config) Validate(dir string) error {
 		// anyone exposing the dashboard externally sets Origin explicitly.
 		c.Dashboard.Origin = fmt.Sprintf("http://127.0.0.1:%d", c.Dashboard.Port)
 	}
-	if len(c.GitHub.IssueLabels) == 0 {
-		return fmt.Errorf("github.issue_labels: at least one label required")
+	if len(c.Agents) == 0 && !c.WorkEnabled() {
+		return fmt.Errorf("nothing to do: configure scan agents or modes.work")
 	}
-	if len(c.Agents) == 0 {
-		return fmt.Errorf("agents: at least one agent required")
-	}
-	seen := map[string]bool{}
-	for _, a := range c.Agents {
-		if !nameRe.MatchString(a.Name) {
-			return fmt.Errorf("agent name %q must be kebab-case", a.Name)
+	if len(c.Agents) > 0 {
+		if len(c.GitHub.IssueLabels) == 0 {
+			return fmt.Errorf("github.issue_labels: at least one label required")
 		}
-		if seen[a.Name] {
-			return fmt.Errorf("duplicate agent name %q", a.Name)
+		seen := map[string]bool{}
+		for _, a := range c.Agents {
+			if !nameRe.MatchString(a.Name) {
+				return fmt.Errorf("agent name %q must be kebab-case", a.Name)
+			}
+			if seen[a.Name] {
+				return fmt.Errorf("duplicate agent name %q", a.Name)
+			}
+			seen[a.Name] = true
+			if _, err := os.Stat(filepath.Join(dir, a.Profile)); err != nil {
+				return fmt.Errorf("agent %q: profile %q: %w", a.Name, a.Profile, err)
+			}
+			if _, ok := c.Schedules[a.ScheduleGroup]; !ok {
+				return fmt.Errorf("agent %q: unknown schedule_group %q", a.Name, a.ScheduleGroup)
+			}
+			r := a.Runner
+			if r == "" {
+				r = c.Defaults.Runner
+			}
+			if _, ok := c.Runners[r]; !ok {
+				return fmt.Errorf("agent %q: unknown runner %q", a.Name, r)
+			}
+			fr := a.FallbackRunner
+			if fr == "" {
+				fr = c.Defaults.FallbackRunner
+			}
+			fm := a.FallbackModel
+			if fm == "" {
+				fm = c.Defaults.FallbackModel
+			}
+			if err := c.checkFallback(fmt.Sprintf("agent %q", a.Name), fr, fm); err != nil {
+				return err
+			}
 		}
-		seen[a.Name] = true
-		if _, err := os.Stat(filepath.Join(dir, a.Profile)); err != nil {
-			return fmt.Errorf("agent %q: profile %q: %w", a.Name, a.Profile, err)
+		if _, ok := c.Runners[c.Triage.Runner]; !ok {
+			return fmt.Errorf("triage: unknown runner %q", c.Triage.Runner)
 		}
-		if _, ok := c.Schedules[a.ScheduleGroup]; !ok {
-			return fmt.Errorf("agent %q: unknown schedule_group %q", a.Name, a.ScheduleGroup)
-		}
-		r := a.Runner
-		if r == "" {
-			r = c.Defaults.Runner
-		}
-		if _, ok := c.Runners[r]; !ok {
-			return fmt.Errorf("agent %q: unknown runner %q", a.Name, r)
-		}
-		fr := a.FallbackRunner
-		if fr == "" {
-			fr = c.Defaults.FallbackRunner
-		}
-		fm := a.FallbackModel
-		if fm == "" {
-			fm = c.Defaults.FallbackModel
-		}
-		if err := c.checkFallback(fmt.Sprintf("agent %q", a.Name), fr, fm); err != nil {
+		if err := c.checkFallback("triage", c.Triage.FallbackRunner, c.Triage.FallbackModel); err != nil {
 			return err
 		}
 	}
@@ -228,14 +280,126 @@ func (c *Config) Validate(dir string) error {
 			return fmt.Errorf("schedule %q: scope must be diff or full", name)
 		}
 	}
-	if _, ok := c.Runners[c.Triage.Runner]; !ok {
-		return fmt.Errorf("triage: unknown runner %q", c.Triage.Runner)
+	if err := c.validateWork(dir); err != nil {
+		return err
 	}
 	if err := c.checkFallback("defaults", c.Defaults.FallbackRunner, c.Defaults.FallbackModel); err != nil {
 		return err
 	}
-	if err := c.checkFallback("triage", c.Triage.FallbackRunner, c.Triage.FallbackModel); err != nil {
-		return err
+	return nil
+}
+
+// ScanEnabled reports whether any read-only scan agents are configured.
+func (c *Config) ScanEnabled() bool { return len(c.Agents) > 0 }
+
+// WorkEnabled reports whether the issue worker mode is configured.
+func (c *Config) WorkEnabled() bool { return c.Modes.Work != nil && c.Modes.Work.Enabled }
+
+// Work returns the work-mode configuration with defaults applied. Validate
+// must have run first.
+func (c *Config) Work() *WorkConfig { return c.Modes.Work }
+
+var workPhases = map[string]bool{"triage": true, "plan_review": true, "risk_review": true}
+
+func (c *Config) validateWork(dir string) error {
+	w := c.Modes.Work
+	if w == nil || !w.Enabled {
+		return nil
+	}
+	if w.BaseBranch == "" {
+		w.BaseBranch = c.Repo.BaseBranch
+	}
+	if w.QueueLabel == "" {
+		w.QueueLabel = "agent:ready"
+	}
+	if w.InProgressLabel == "" {
+		w.InProgressLabel = "agent:in-progress"
+	}
+	if w.NeedsInfoLabel == "" {
+		w.NeedsInfoLabel = "agent:needs-human"
+	}
+	if w.BlockedLabel == "" {
+		w.BlockedLabel = "agent:blocked"
+	}
+	if w.PollMinutes <= 0 {
+		w.PollMinutes = 5
+	}
+	if w.BranchPrefix == "" {
+		w.BranchPrefix = "agent/issue-"
+	}
+	if w.WorktreeDir == "" {
+		w.WorktreeDir = "var/worktrees"
+	}
+	if w.Attribution == "" {
+		w.Attribution = "the agents issue worker"
+	}
+	if w.GitUserName == "" {
+		w.GitUserName = "agents"
+	}
+	if w.GitUserEmail == "" {
+		w.GitUserEmail = "agents@localhost"
+	}
+	if w.MaxAttempts <= 0 {
+		w.MaxAttempts = 2
+	}
+	if w.TimeoutMinutes <= 0 {
+		w.TimeoutMinutes = c.Defaults.TimeoutMinutes
+	}
+	if w.ReviewTimeoutMinutes <= 0 {
+		w.ReviewTimeoutMinutes = 10
+	}
+	if w.PlanReviewProfiles <= 0 {
+		w.PlanReviewProfiles = 3
+	}
+	if w.ChangeReviewProfiles == 0 {
+		w.ChangeReviewProfiles = 1
+	}
+	if len(w.ValidationCommands) == 0 {
+		return fmt.Errorf("modes.work.validation_commands: at least one command required")
+	}
+	for i, command := range w.ValidationCommands {
+		if strings.TrimSpace(command) == "" {
+			return fmt.Errorf("modes.work.validation_commands[%d] is empty", i)
+		}
+	}
+	if _, ok := c.Runners[c.Defaults.Runner]; !ok {
+		return fmt.Errorf("defaults: unknown runner %q", c.Defaults.Runner)
+	}
+	if c.Defaults.Model == "" {
+		return fmt.Errorf("defaults.model is required for work mode")
+	}
+	seen := map[string]bool{}
+	triage := 0
+	for _, p := range w.Profiles {
+		if !nameRe.MatchString(p.ID) {
+			return fmt.Errorf("work profile id %q must be kebab-case", p.ID)
+		}
+		if seen[p.ID] {
+			return fmt.Errorf("duplicate work profile id %q", p.ID)
+		}
+		seen[p.ID] = true
+		if _, err := os.Stat(filepath.Join(dir, p.File)); err != nil {
+			return fmt.Errorf("work profile %q: file %q: %w", p.ID, p.File, err)
+		}
+		if len(p.Phases) == 0 {
+			return fmt.Errorf("work profile %q: at least one phase required", p.ID)
+		}
+		for _, phase := range p.Phases {
+			if !workPhases[phase] {
+				return fmt.Errorf("work profile %q: unknown phase %q", p.ID, phase)
+			}
+			if phase == "triage" {
+				triage++
+			}
+		}
+		for _, pattern := range p.When {
+			if _, err := regexp.Compile(pattern); err != nil {
+				return fmt.Errorf("work profile %q: bad when regex %q: %w", p.ID, pattern, err)
+			}
+		}
+	}
+	if triage == 0 {
+		return fmt.Errorf("modes.work.profiles: at least one triage profile required")
 	}
 	return nil
 }

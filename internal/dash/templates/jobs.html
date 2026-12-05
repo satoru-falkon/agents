@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Jobs — agents</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body data-live="1">
+{{template "nav" .}}
+<main>
+  <h1>Work jobs</h1>
+  <p class="muted">Issue-worker state. The GitHub labels are authoritative; this
+  table is the local checkpoint view.</p>
+  <table>
+    <thead>
+      <tr>
+        <th>Issue</th><th>State</th><th>Branch</th><th>Pull request</th>
+        <th>Updated</th><th>Error</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Jobs}}
+      <tr>
+        <td>{{if .IssueURL}}<a href="{{.IssueURL}}" target="_blank" rel="noopener">#{{.IssueNumber}}</a>{{else}}#{{.IssueNumber}}{{end}}</td>
+        <td><span class="chip chip-{{.State}}">{{.State}}</span></td>
+        <td><code>{{.Branch}}</code></td>
+        <td>{{if .PRURL}}<a href="{{.PRURL}}" target="_blank" rel="noopener">open</a>{{else}}<em>—</em>{{end}}</td>
+        <td>{{.UpdatedAt}}</td>
+        <td>{{if .Error}}<span class="badge badge-warn">{{.Error}}</span>{{end}}</td>
+      </tr>
+      {{else}}
+      <tr><td colspan="6"><em>no work jobs yet</em></td></tr>
+      {{end}}
+    </tbody>
+  </table>
+</main>
+</body>
+</html>

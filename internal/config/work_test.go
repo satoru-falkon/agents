@@ -1,0 +1,114 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func workConfig(dir string) Config {
+	return Config{
+		Repo:    RepoConfig{GitHub: "owner/repo", Path: dir, BaseBranch: "main"},
+		GitHub:  GitHubConfig{TokenEnv: "TOKEN", IssueLabels: []string{"agent-scan"}},
+		Runners: map[string]RunnerCmd{"opencode": {Command: "opencode"}},
+		Defaults: Defaults{
+			Runner: "opencode", Model: "some/model", TimeoutMinutes: 20,
+		},
+		Triage: Triage{Runner: "opencode"},
+		Modes: ModesConfig{Work: &WorkConfig{
+			Enabled:            true,
+			ValidationCommands: []string{"make check"},
+			Profiles: []WorkProfile{{
+				ID: "product-manager", File: "agents/product-manager.md",
+				Phases: []string{"triage"},
+			}},
+		}},
+	}
+}
+
+func writeProfile(t *testing.T, dir string) {
+	t.Helper()
+	path := filepath.Join(dir, "agents", "product-manager.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("Act as the product manager."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWorkModeValidWithoutScanAgents(t *testing.T) {
+	dir := t.TempDir()
+	writeProfile(t, dir)
+	c := workConfig(dir)
+	if err := c.Validate(dir); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if !c.WorkEnabled() || c.ScanEnabled() {
+		t.Fatalf("work=%v scan=%v", c.WorkEnabled(), c.ScanEnabled())
+	}
+	w := c.Work()
+	if w.QueueLabel != "agent:ready" || w.InProgressLabel != "agent:in-progress" {
+		t.Fatalf("defaults not applied: %+v", w)
+	}
+	if w.PollMinutes != 5 || w.BranchPrefix != "agent/issue-" {
+		t.Fatalf("defaults not applied: %+v", w)
+	}
+	if w.ReviewTimeoutMinutes != 10 || w.PlanReviewProfiles != 3 || w.ChangeReviewProfiles != 1 {
+		t.Fatalf("review defaults not applied: %+v", w)
+	}
+}
+
+func TestWorkModeRequiresValidationCommand(t *testing.T) {
+	dir := t.TempDir()
+	writeProfile(t, dir)
+	c := workConfig(dir)
+	c.Work().ValidationCommands = nil
+	err := c.Validate(dir)
+	if err == nil || !strings.Contains(err.Error(), "validation_commands") {
+		t.Fatalf("want validation_commands error, got %v", err)
+	}
+}
+
+func TestWorkModeRequiresTriageProfile(t *testing.T) {
+	dir := t.TempDir()
+	writeProfile(t, dir)
+	c := workConfig(dir)
+	c.Work().Profiles[0].Phases = []string{"plan_review"}
+	err := c.Validate(dir)
+	if err == nil || !strings.Contains(err.Error(), "triage profile") {
+		t.Fatalf("want triage profile error, got %v", err)
+	}
+}
+
+func TestWorkModeChecksProfileFile(t *testing.T) {
+	dir := t.TempDir()
+	c := workConfig(dir)
+	err := c.Validate(dir)
+	if err == nil || !strings.Contains(err.Error(), "product-manager") {
+		t.Fatalf("want missing profile error, got %v", err)
+	}
+}
+
+func TestWorkModeRejectsBadRegex(t *testing.T) {
+	dir := t.TempDir()
+	writeProfile(t, dir)
+	c := workConfig(dir)
+	c.Work().Profiles[0].When = []string{"("}
+	err := c.Validate(dir)
+	if err == nil || !strings.Contains(err.Error(), "bad when regex") {
+		t.Fatalf("want regex error, got %v", err)
+	}
+}
+
+func TestEmptyDeploymentIsRejected(t *testing.T) {
+	dir := t.TempDir()
+	c := workConfig(dir)
+	c.Modes.Work = nil
+	c.Agents = nil
+	err := c.Validate(dir)
+	if err == nil || !strings.Contains(err.Error(), "nothing to do") {
+		t.Fatalf("want nothing-to-do error, got %v", err)
+	}
+}

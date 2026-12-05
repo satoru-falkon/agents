@@ -1,0 +1,400 @@
+// Package work implements the issue-worker mode: it turns a labelled GitHub
+// issue into a branch, a reviewed implementation, validation evidence, and a
+// draft pull request. It shares the scanner's deployment, runner, store,
+// GitHub client, and repository primitives.
+package work
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/satoru-falkon/agents/internal/config"
+	"github.com/satoru-falkon/agents/internal/github"
+	"github.com/satoru-falkon/agents/internal/runner"
+	"github.com/satoru-falkon/agents/internal/scan"
+	"github.com/satoru-falkon/agents/internal/store"
+)
+
+// GitHub is the subset of the GitHub client the worker needs. Tests provide a
+// fake; the production adapter is *github.Client.
+type GitHub interface {
+	ListOpenIssues(ctx context.Context, label string) ([]github.Issue, error)
+	GetIssue(ctx context.Context, number int) (*github.Issue, error)
+	AddLabels(ctx context.Context, number int, labels ...string) error
+	RemoveLabel(ctx context.Context, number int, label string) error
+	Comment(ctx context.Context, number int, body string) error
+	CreatePullRequest(ctx context.Context, title, head, base, body string, draft bool) (int, string, error)
+}
+
+// Repo is the git subset the worker needs. The production adapter is
+// gitRepo, wrapping *gitrepo.Repo.
+type Repo interface {
+	ResolveBase(ctx context.Context, branch string) (string, error)
+	AddWorktree(ctx context.Context, dir, branch, baseSHA string) error
+	HeadSHA(ctx context.Context, dir string) (string, error)
+	Dirty(ctx context.Context, dir string) (bool, error)
+	Diff(ctx context.Context, dir string) (string, error)
+	CommitAll(ctx context.Context, dir, message, userName, userEmail string) (string, error)
+	Push(ctx context.Context, dir, branch string) error
+}
+
+const (
+	stateQueued          = "queued"
+	stateTriaging        = "triaging"
+	statePlanning        = "planning"
+	stateReviewingPlan   = "reviewing_plan"
+	stateImplementing    = "implementing"
+	stateValidating      = "validating"
+	stateReviewingChange = "reviewing_change"
+	statePublishing      = "publishing"
+	stateDone            = "done"
+	stateNeedsInfo       = "needs_info"
+	stateBlocked         = "blocked"
+)
+
+// Checkpoint is everything a resumed job needs beyond the job row.
+type Checkpoint struct {
+	Scope              string            `json:"scope,omitempty"`
+	AcceptanceCriteria []string          `json:"acceptance_criteria,omitempty"`
+	Questions          []string          `json:"questions,omitempty"`
+	Plan               string            `json:"plan,omitempty"`
+	BaseSHA            string            `json:"base_sha,omitempty"`
+	CommitSHA          string            `json:"commit_sha,omitempty"`
+	Reviews            []Review          `json:"reviews,omitempty"`
+	Validation         []ValidationCheck `json:"validation,omitempty"`
+	ModelAttribution   []string          `json:"model_attribution,omitempty"`
+}
+
+type Review struct {
+	Agent       string    `json:"agent"`
+	Blocking    []Finding `json:"blocking"`
+	Important   []Finding `json:"important"`
+	Suggestions []Finding `json:"suggestions"`
+}
+
+type Finding struct {
+	Summary        string `json:"summary"`
+	Details        string `json:"details"`
+	Location       string `json:"location,omitempty"`
+	Recommendation string `json:"recommendation,omitempty"`
+}
+
+type ValidationCheck struct {
+	Command    string `json:"command"`
+	Status     string `json:"status"`
+	Evidence   string `json:"evidence,omitempty"`
+	DurationMS int64  `json:"duration_ms"`
+}
+
+type profile struct {
+	id           string
+	instructions string
+	phases       map[string]bool
+	when         []*regexp.Regexp
+}
+
+type Engine struct {
+	dep           *config.Deployment
+	cfg           *config.WorkConfig
+	store         *store.Store
+	gh            GitHub
+	repo          Repo
+	run           runner.Runner
+	model         string
+	timeout       time.Duration
+	reviewTimeout time.Duration
+	profiles      []profile
+	triageIndex   int
+	log           io.Writer
+}
+
+// New builds the worker from the shared scan environment.
+func New(env *scan.Env) (*Engine, error) {
+	r, ok := env.Runners[env.Dep.Config.Defaults.Runner]
+	if !ok {
+		return nil, fmt.Errorf("unknown runner %q", env.Dep.Config.Defaults.Runner)
+	}
+	return newEngine(env.Dep, env.Store, env.GH, env.Repo, r)
+}
+
+func newEngine(dep *config.Deployment, st *store.Store, gh GitHub, repo Repo, r runner.Runner) (*Engine, error) {
+	cfg := dep.Config.Work()
+	if cfg == nil || !cfg.Enabled {
+		return nil, errors.New("work mode is not enabled")
+	}
+	e := &Engine{
+		dep: dep, cfg: cfg, store: st,
+		gh: gh, repo: repo,
+		run: r, model: dep.Config.Defaults.Model,
+		timeout:       time.Duration(cfg.TimeoutMinutes) * time.Minute,
+		reviewTimeout: time.Duration(cfg.ReviewTimeoutMinutes) * time.Minute,
+		triageIndex:   -1,
+		log:           os.Stderr,
+	}
+	for _, p := range cfg.Profiles {
+		raw, err := os.ReadFile(filepath.Join(dep.Dir, p.File))
+		if err != nil {
+			return nil, fmt.Errorf("work profile %q: %w", p.ID, err)
+		}
+		pr := profile{id: p.ID, instructions: strings.TrimSpace(string(raw)),
+			phases: map[string]bool{}}
+		for _, phase := range p.Phases {
+			pr.phases[phase] = true
+		}
+		for _, pattern := range p.When {
+			re, err := regexp.Compile(pattern)
+			if err != nil {
+				return nil, fmt.Errorf("work profile %q: bad when regex: %w", p.ID, err)
+			}
+			pr.when = append(pr.when, re)
+		}
+		e.profiles = append(e.profiles, pr)
+		if pr.phases["triage"] && e.triageIndex < 0 {
+			e.triageIndex = len(e.profiles) - 1
+		}
+	}
+	if e.triageIndex < 0 {
+		return nil, errors.New("work mode needs a triage profile")
+	}
+	return e, nil
+}
+
+func (e *Engine) logf(format string, args ...any) {
+	fmt.Fprintf(e.log, "[work] "+format+"\n", args...)
+}
+
+// RunOnce claims and processes at most one queued issue.
+func (e *Engine) RunOnce(ctx context.Context) (*github.Issue, error) {
+	issues, err := e.gh.ListOpenIssues(ctx, e.cfg.QueueLabel)
+	if err != nil {
+		return nil, err
+	}
+	for _, issue := range issues {
+		if hasAnyLabel(issue.Labels, e.cfg.InProgressLabel, e.cfg.NeedsInfoLabel, e.cfg.BlockedLabel) {
+			continue
+		}
+		job, err := e.store.GetJob(issue.Number)
+		if err != nil {
+			return nil, err
+		}
+		if job != nil && (job.State == stateDone || job.State == stateBlocked || job.State == stateNeedsInfo || job.State == "pr_open") {
+			continue
+		}
+		return &issue, e.Process(ctx, issue)
+	}
+	return nil, nil
+}
+
+// Process runs an issue from its current checkpoint to a parked or published
+// state. Every stage persists before the next starts.
+func (e *Engine) Process(ctx context.Context, issue github.Issue) error {
+	job, err := e.store.GetJob(issue.Number)
+	if err != nil {
+		return err
+	}
+	if job == nil {
+		job, err = e.store.CreateJob(issue.Number, stateQueued)
+		if err != nil {
+			return err
+		}
+	}
+	_ = e.gh.AddLabels(ctx, issue.Number, e.cfg.InProgressLabel)
+	if job.Branch == "" {
+		job.Branch = fmt.Sprintf("%s%d", e.cfg.BranchPrefix, issue.Number)
+	}
+	if job.Worktree == "" {
+		job.Worktree = filepath.Join(e.worktreeRoot(), fmt.Sprintf("issue-%d", issue.Number))
+	}
+	if err := e.ensureWorktree(ctx, job); err != nil {
+		return e.park(ctx, job, stateBlocked, "prepare worktree", err)
+	}
+	if err := e.store.UpdateJob(job); err != nil {
+		return err
+	}
+
+	for i := 0; i < 24; i++ {
+		cp := loadCheckpoint(job)
+		before := job.State
+		var stageErr error
+		switch job.State {
+		case stateQueued:
+			stageErr = e.triage(ctx, issue, job, cp)
+		case statePlanning:
+			stageErr = e.plan(ctx, issue, job, cp)
+		case stateReviewingPlan:
+			stageErr = e.reviewPlan(ctx, issue, job, cp)
+		case stateImplementing:
+			stageErr = e.implement(ctx, issue, job, cp)
+		case stateValidating:
+			stageErr = e.validate(ctx, issue, job, cp)
+		case stateReviewingChange:
+			stageErr = e.reviewChange(ctx, issue, job, cp)
+		case statePublishing:
+			stageErr = e.publish(ctx, issue, job, cp)
+		case stateDone, stateBlocked, stateNeedsInfo:
+			return nil
+		default:
+			return fmt.Errorf("unknown job state %q", job.State)
+		}
+		if stageErr != nil {
+			return e.park(ctx, job, stateBlocked, job.State, stageErr)
+		}
+		if job.State == stateDone || job.State == stateBlocked || job.State == stateNeedsInfo {
+			return nil
+		}
+		next, err := e.store.GetJob(issue.Number)
+		if err != nil {
+			return err
+		}
+		if next == nil || next.State == before {
+			return fmt.Errorf("workflow made no progress at %q", before)
+		}
+		job = next
+	}
+	return fmt.Errorf("workflow did not settle after 24 transitions")
+}
+
+func (e *Engine) ensureWorktree(ctx context.Context, job *store.Job) error {
+	cp := loadCheckpoint(job)
+	base, err := e.repo.ResolveBase(ctx, e.cfg.BaseBranch)
+	if err != nil {
+		return err
+	}
+	cp.BaseSHA = base
+	job.Checkpoint = mustJSON(cp)
+	if err := os.MkdirAll(filepath.Dir(job.Worktree), 0o755); err != nil {
+		return err
+	}
+	return e.repo.AddWorktree(ctx, job.Worktree, job.Branch, base)
+}
+
+func (e *Engine) worktreeRoot() string {
+	if filepath.IsAbs(e.cfg.WorktreeDir) {
+		return e.cfg.WorktreeDir
+	}
+	// Absolute: git resolves a worktree path relative to the target repo,
+	// while later commands run from the deployment process. A relative path
+	// would create the worktree in two different places.
+	abs, err := filepath.Abs(filepath.Join(e.dep.Dir, e.cfg.WorktreeDir))
+	if err != nil {
+		return filepath.Join(e.dep.Dir, e.cfg.WorktreeDir)
+	}
+	return abs
+}
+
+func (e *Engine) park(ctx context.Context, job *store.Job, state, stage string, cause error) error {
+	body := fmt.Sprintf("## Agents work stopped\n\nStage: `%s`\n\n```\n%s\n```\n", stage, cause)
+	_ = e.gh.Comment(ctx, job.IssueNumber, body)
+	_ = e.gh.RemoveLabel(ctx, job.IssueNumber, e.cfg.InProgressLabel)
+	label := e.cfg.BlockedLabel
+	if state == stateNeedsInfo {
+		label = e.cfg.NeedsInfoLabel
+	}
+	_ = e.gh.AddLabels(ctx, job.IssueNumber, label)
+	_ = e.store.FinishJob(job.IssueNumber, state, cause.Error())
+	_ = e.store.AddJobEvent(job.IssueNumber, state, cause.Error())
+	e.logf("#%d parked at %s: %v", job.IssueNumber, state, cause)
+	return nil
+}
+
+func (e *Engine) transition(job *store.Job, state, detail string) error {
+	job.State = state
+	job.Error = ""
+	if err := e.store.UpdateJob(job); err != nil {
+		return err
+	}
+	return e.store.AddJobEvent(job.IssueNumber, state, detail)
+}
+
+func (e *Engine) ask(ctx context.Context, worktree, prompt string, readOnly bool) (string, error) {
+	res, err := e.run.Run(ctx, runner.RunRequest{
+		Prompt: prompt, Model: e.model, WorkDir: worktree,
+		Timeout: e.timeout, ReadOnly: readOnly,
+	})
+	if err != nil {
+		return "", err
+	}
+	return res.RawOutput, nil
+}
+
+func (e *Engine) askReadOnly(ctx context.Context, worktree, prompt string) (string, error) {
+	return e.askGuarded(ctx, worktree, prompt, e.timeout)
+}
+
+// askReview runs a review with a shorter timeout. The issue, plan, criteria,
+// and diff are already in the prompt; the bound keeps a wandering review from
+// stalling the queue.
+func (e *Engine) askReview(ctx context.Context, worktree, prompt string) (string, error) {
+	return e.askGuarded(ctx, worktree, prompt, e.reviewTimeout)
+}
+
+func (e *Engine) askGuarded(ctx context.Context, worktree, prompt string, timeout time.Duration) (string, error) {
+	before, err := e.repo.Dirty(ctx, worktree)
+	if err != nil {
+		return "", err
+	}
+	res, err := e.run.Run(ctx, runner.RunRequest{
+		Prompt: prompt, Model: e.model, WorkDir: worktree,
+		Timeout: timeout, ReadOnly: true,
+	})
+	if err != nil {
+		return "", err
+	}
+	after, err := e.repo.Dirty(ctx, worktree)
+	if err != nil {
+		return "", err
+	}
+	if !before && after {
+		return "", errors.New("read-only step modified the worktree")
+	}
+	return res.RawOutput, nil
+}
+
+func hasAnyLabel(labels []string, want ...string) bool {
+	for _, l := range labels {
+		for _, w := range want {
+			if w != "" && l == w {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func loadCheckpoint(job *store.Job) *Checkpoint {
+	cp := &Checkpoint{}
+	if job.Checkpoint != "" {
+		_ = json.Unmarshal([]byte(job.Checkpoint), cp)
+	}
+	return cp
+}
+
+func mustJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func runShell(ctx context.Context, dir, command string, timeout time.Duration) (string, error) {
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, "sh", "-c", command)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "CI=1")
+	out, err := cmd.CombinedOutput()
+	if cctx.Err() == context.DeadlineExceeded {
+		return string(out), fmt.Errorf("validation command timed out after %s", timeout)
+	}
+	if err != nil {
+		return string(out), fmt.Errorf("%s", strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
