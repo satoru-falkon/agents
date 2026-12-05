@@ -84,36 +84,6 @@ func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 	s.render(w, "runs.html", runsView{Nav: s.navFor(r), Runs: runs, Groups: groups})
 }
 
-// --- /jobs (work mode) ---
-
-type jobRow struct {
-	store.Job
-	IssueURL string
-	PRURL    string
-}
-
-type jobsView struct {
-	Nav
-	Jobs []jobRow
-}
-
-func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
-	jobs, err := s.st.ListJobs()
-	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	rows := make([]jobRow, 0, len(jobs))
-	for _, job := range jobs {
-		rows = append(rows, jobRow{
-			Job:      *job,
-			IssueURL: s.issueURL(job.IssueNumber),
-			PRURL:    job.PRURL,
-		})
-	}
-	s.render(w, "jobs.html", jobsView{Nav: s.navFor(r), Jobs: rows})
-}
-
 // --- /runs/{id} ---
 
 type findingRow struct {

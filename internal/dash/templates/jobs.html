@@ -9,27 +9,57 @@
 {{template "nav" .}}
 <main>
   <h1>Work jobs</h1>
-  <p class="muted">Issue-worker state. The GitHub labels are authoritative; this
-  table is the local checkpoint view.</p>
+  <p class="muted">Live view of the issue worker. GitHub labels remain authoritative;
+  this is the local checkpoint and stage view.</p>
+
+  {{if .Active}}
+  <section class="job-heroes">
+    {{range .Active}}
+    <article class="job-hero">
+      <div class="hero-head">
+        <div>
+          <a class="job-title" href="/jobs/{{.IssueNumber}}">#{{.IssueNumber}}{{if .Title}} — {{.Title}}{{end}}</a>
+          <div class="meta"><strong>{{.Stage}}</strong> · {{.Duration}}{{if .Branch}} · <code>{{.Branch}}</code>{{end}}</div>
+        </div>
+        <span class="chip chip-{{.State}}">{{.State}}</span>
+      </div>
+      <div class="stepper">
+        {{range .Stages}}<div class="step{{if .Done}} done{{end}}{{if .Current}} current{{end}}{{if .Parked}} parked{{end}}">{{.Label}}</div>{{end}}
+      </div>
+      {{if .Error}}<div class="banner banner-error">{{.Error}}</div>{{end}}
+      <div class="hero-actions">
+        <a href="/jobs/{{.IssueNumber}}">Details</a>
+        {{if .IssueURL}}<a href="{{.IssueURL}}" target="_blank" rel="noopener">Issue ↗</a>{{end}}
+        {{if .PRURL}}<a href="{{.PRURL}}" target="_blank" rel="noopener">Pull request ↗</a>{{end}}
+      </div>
+    </article>
+    {{end}}
+  </section>
+  {{else}}
+  <p class="empty">No work job is running.</p>
+  {{end}}
+
+  <h2>History</h2>
   <table>
     <thead>
       <tr>
-        <th>Issue</th><th>State</th><th>Branch</th><th>Pull request</th>
-        <th>Updated</th><th>Error</th>
+        <th>Issue</th><th>Title</th><th>Stage</th><th>State</th>
+        <th>Duration</th><th>Updated</th><th>PR</th>
       </tr>
     </thead>
     <tbody>
-      {{range .Jobs}}
+      {{range .History}}
       <tr>
         <td>{{if .IssueURL}}<a href="{{.IssueURL}}" target="_blank" rel="noopener">#{{.IssueNumber}}</a>{{else}}#{{.IssueNumber}}{{end}}</td>
+        <td><a href="/jobs/{{.IssueNumber}}">{{if .Title}}{{.Title}}{{else}}Issue #{{.IssueNumber}}{{end}}</a></td>
+        <td>{{.Stage}}</td>
         <td><span class="chip chip-{{.State}}">{{.State}}</span></td>
-        <td><code>{{.Branch}}</code></td>
-        <td>{{if .PRURL}}<a href="{{.PRURL}}" target="_blank" rel="noopener">open</a>{{else}}<em>—</em>{{end}}</td>
-        <td>{{.UpdatedAt}}</td>
-        <td>{{if .Error}}<span class="badge badge-warn">{{.Error}}</span>{{end}}</td>
+        <td>{{.Duration}}</td>
+        <td>{{.Updated}}</td>
+        <td>{{if .PRURL}}<a href="{{.PRURL}}" target="_blank" rel="noopener">open ↗</a>{{else}}<em>—</em>{{end}}</td>
       </tr>
       {{else}}
-      <tr><td colspan="6"><em>no work jobs yet</em></td></tr>
+      <tr><td colspan="7"><em>no finished jobs yet</em></td></tr>
       {{end}}
     </tbody>
   </table>

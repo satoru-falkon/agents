@@ -73,6 +73,7 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("GET /{$}", s.handleRuns)
 	protected.HandleFunc("GET /runs/{id}", s.handleRun)
 	protected.HandleFunc("GET /jobs", s.handleJobs)
+	protected.HandleFunc("GET /jobs/{issue}", s.handleJob)
 	protected.HandleFunc("GET /findings", s.handleFindings)
 	protected.HandleFunc("GET /skills", s.handleSkills)
 	protected.HandleFunc("GET /skills/{agent}", s.handleSkill)
