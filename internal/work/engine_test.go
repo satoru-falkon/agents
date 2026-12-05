@@ -30,6 +30,11 @@ type fakeGitHub struct {
 	listErr   error
 	getErr    error
 	issueByNo map[int]github.Issue
+	created   []struct {
+		title  string
+		body   string
+		labels []string
+	}
 }
 
 func (f *fakeGitHub) ListOpenIssues(context.Context, string) ([]github.Issue, error) {
@@ -61,6 +66,15 @@ func (f *fakeGitHub) Comment(_ context.Context, _ int, body string) error {
 	f.comments = append(f.comments, body)
 	return nil
 }
+func (f *fakeGitHub) CreateIssue(_ context.Context, title, body string, labels []string) (int, error) {
+	f.created = append(f.created, struct {
+		title  string
+		body   string
+		labels []string
+	}{title, body, labels})
+	return 900 + len(f.created), nil
+}
+
 func (f *fakeGitHub) CreatePullRequest(_ context.Context, title, head, _, body string, draft bool) (int, string, error) {
 	if f.prErr != nil {
 		return 0, "", f.prErr
@@ -243,6 +257,39 @@ func TestRunOnceHappyPath(t *testing.T) {
 	}
 	if reviews == 0 {
 		t.Fatal("workflow ran no reviews")
+	}
+}
+
+func TestRetrospectiveFilesImprovementIssue(t *testing.T) {
+	repo := &fakeRepo{diff: "diff"}
+	fr := &fakeRunner{repo: repo}
+	base := happyScript(repo)
+	fr.script = func(prompt string) (string, error) {
+		if strings.Contains(prompt, "You are the retrospective step") {
+			return jsonBlock(retroResult{Summary: "The run was clean.",
+				Issues: []retroIssue{{Title: "Improve the worker prompt",
+					Body: "The plan was longer than needed.", Evidence: "plan length"}}}), nil
+		}
+		return base(prompt)
+	}
+	gh := &fakeGitHub{issue: github.Issue{Number: 42, Title: "Do the thing",
+		Body: "Please do the thing.", Labels: []string{"agent:ready"}}}
+	e, st := newTestEngine(t, []string{"true"}, gh, repo, fr)
+	e.retro = &retroConfig{label: "agent-improvement", maxIssues: 1, timeout: time.Minute,
+		instructions: defaultRetroInstructions}
+	if _, err := e.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if len(gh.created) != 1 {
+		t.Fatalf("created %d improvement issues, want 1", len(gh.created))
+	}
+	if gh.created[0].title != "Improve the worker prompt" ||
+		!contains(gh.created[0].labels, "agent-improvement") {
+		t.Fatalf("created issue = %+v", gh.created[0])
+	}
+	job, _ := st.GetJob(42)
+	if !strings.Contains(job.Checkpoint, "The run was clean.") {
+		t.Fatalf("checkpoint missing retrospective summary: %s", job.Checkpoint)
 	}
 }
 

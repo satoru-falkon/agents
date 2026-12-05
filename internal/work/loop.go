@@ -31,6 +31,13 @@ func (e *Engine) currentState(issueNumber int) string {
 	return job.State
 }
 
+// SetValidationCommands replaces the deployment's validation commands for
+// this process. It is used by `work --validate` to run a ticket-specific
+// gate without editing the deployment config.
+func (e *Engine) SetValidationCommands(commands []string) {
+	e.cfg.ValidationCommands = commands
+}
+
 // ProcessIssue runs exactly one issue by number.
 func (e *Engine) ProcessIssue(ctx context.Context, number int) error {
 	issue, err := e.gh.GetIssue(ctx, number)

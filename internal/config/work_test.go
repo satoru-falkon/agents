@@ -91,6 +91,31 @@ func TestWorkModeChecksProfileFile(t *testing.T) {
 	}
 }
 
+func TestRetrospectiveDefaults(t *testing.T) {
+	dir := t.TempDir()
+	writeProfile(t, dir)
+	c := workConfig(dir)
+	c.Work().Retrospective = &RetrospectiveConfig{Enabled: true}
+	if err := c.Validate(dir); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	r := c.Work().Retrospective
+	if r.Label != "agent-improvement" || r.MaxIssues != 2 || r.TimeoutMinutes != 10 {
+		t.Fatalf("retrospective defaults not applied: %+v", r)
+	}
+}
+
+func TestRetrospectivePromptMustExist(t *testing.T) {
+	dir := t.TempDir()
+	writeProfile(t, dir)
+	c := workConfig(dir)
+	c.Work().Retrospective = &RetrospectiveConfig{Enabled: true, Prompt: "missing.md"}
+	err := c.Validate(dir)
+	if err == nil || !strings.Contains(err.Error(), "retrospective.prompt") {
+		t.Fatalf("want missing retrospective prompt error, got %v", err)
+	}
+}
+
 func TestWorkModeRejectsBadRegex(t *testing.T) {
 	dir := t.TempDir()
 	writeProfile(t, dir)

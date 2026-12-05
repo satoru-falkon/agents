@@ -42,26 +42,37 @@ type ModesConfig struct {
 // WorkConfig turns a labeled GitHub issue into a branch, an implementation,
 // validation evidence, and a draft pull request.
 type WorkConfig struct {
-	Enabled              bool          `json:"enabled"`
-	QueueLabel           string        `json:"queue_label"`
-	InProgressLabel      string        `json:"in_progress_label"`
-	NeedsInfoLabel       string        `json:"needs_info_label"`
-	BlockedLabel         string        `json:"blocked_label"`
-	PollMinutes          int           `json:"poll_minutes"`
-	BranchPrefix         string        `json:"branch_prefix"`
-	WorktreeDir          string        `json:"worktree_dir"`
-	BaseBranch           string        `json:"base_branch"`
-	ValidationCommands   []string      `json:"validation_commands"`
-	Attribution          string        `json:"attribution"`
-	GitUserName          string        `json:"git_user_name"`
-	GitUserEmail         string        `json:"git_user_email"`
-	Profiles             []WorkProfile `json:"profiles"`
-	DraftPR              bool          `json:"draft_pr"`
-	MaxAttempts          int           `json:"max_attempts"`
-	TimeoutMinutes       int           `json:"timeout_minutes"`
-	ReviewTimeoutMinutes int           `json:"review_timeout_minutes"`
-	PlanReviewProfiles   int           `json:"plan_review_profiles"`
-	ChangeReviewProfiles int           `json:"change_review_profiles"`
+	Enabled              bool                 `json:"enabled"`
+	QueueLabel           string               `json:"queue_label"`
+	InProgressLabel      string               `json:"in_progress_label"`
+	NeedsInfoLabel       string               `json:"needs_info_label"`
+	BlockedLabel         string               `json:"blocked_label"`
+	PollMinutes          int                  `json:"poll_minutes"`
+	BranchPrefix         string               `json:"branch_prefix"`
+	WorktreeDir          string               `json:"worktree_dir"`
+	BaseBranch           string               `json:"base_branch"`
+	ValidationCommands   []string             `json:"validation_commands"`
+	Attribution          string               `json:"attribution"`
+	GitUserName          string               `json:"git_user_name"`
+	GitUserEmail         string               `json:"git_user_email"`
+	Profiles             []WorkProfile        `json:"profiles"`
+	DraftPR              bool                 `json:"draft_pr"`
+	MaxAttempts          int                  `json:"max_attempts"`
+	TimeoutMinutes       int                  `json:"timeout_minutes"`
+	ReviewTimeoutMinutes int                  `json:"review_timeout_minutes"`
+	PlanReviewProfiles   int                  `json:"plan_review_profiles"`
+	ChangeReviewProfiles int                  `json:"change_review_profiles"`
+	Retrospective        *RetrospectiveConfig `json:"retrospective,omitempty"`
+}
+
+// RetrospectiveConfig lets the worker evaluate one run and file a small
+// number of improvement issues. It is opt-in per deployment.
+type RetrospectiveConfig struct {
+	Enabled        bool   `json:"enabled"`
+	Label          string `json:"label"`
+	MaxIssues      int    `json:"max_issues"`
+	TimeoutMinutes int    `json:"timeout_minutes"`
+	Prompt         string `json:"prompt,omitempty"`
 }
 
 // WorkProfile is a deployment-owned reviewer/worker profile. Phases are
@@ -353,6 +364,22 @@ func (c *Config) validateWork(dir string) error {
 	}
 	if w.ChangeReviewProfiles == 0 {
 		w.ChangeReviewProfiles = 1
+	}
+	if r := w.Retrospective; r != nil && r.Enabled {
+		if r.Label == "" {
+			r.Label = "agent-improvement"
+		}
+		if r.MaxIssues <= 0 {
+			r.MaxIssues = 2
+		}
+		if r.TimeoutMinutes <= 0 {
+			r.TimeoutMinutes = 10
+		}
+		if r.Prompt != "" {
+			if _, err := os.Stat(filepath.Join(dir, r.Prompt)); err != nil {
+				return fmt.Errorf("modes.work.retrospective.prompt %q: %w", r.Prompt, err)
+			}
+		}
 	}
 	if len(w.ValidationCommands) == 0 {
 		return fmt.Errorf("modes.work.validation_commands: at least one command required")

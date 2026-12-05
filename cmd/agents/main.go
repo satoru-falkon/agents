@@ -91,8 +91,7 @@ func main() {
 		var workInterval time.Duration
 		if dep.Config.WorkEnabled() {
 			wc := dep.Config.Work()
-			labels := []string{wc.QueueLabel, wc.InProgressLabel, wc.NeedsInfoLabel, wc.BlockedLabel}
-			if err := env.GH.EnsureLabels(gctx, labels); err != nil {
+			if err := env.GH.EnsureLabels(gctx, workLabels(wc)); err != nil {
 				fmt.Fprintf(os.Stderr, "work labels: %v (continuing)\n", err)
 			}
 			worker, err := work.New(env)
@@ -145,6 +144,8 @@ func main() {
 		issueNumber := fs.Int("issue", 0, "process exactly this issue number and exit")
 		fresh := fs.Bool("fresh", false, "with --issue: discard the stored job checkpoint and start over")
 		from := fs.String("from", "", "with --issue: resume at this state (queued|planning|reviewing_plan|implementing|validating|reviewing_change|publishing)")
+		var validate stringList
+		fs.Var(&validate, "validate", "override the deployment validation command for this run (repeatable)")
 		fs.Parse(os.Args[2:])
 		dep := mustLoad(*dir)
 		if !dep.Config.WorkEnabled() {
@@ -156,13 +157,15 @@ func main() {
 		}
 		defer closeEnv()
 		wc := dep.Config.Work()
-		if err := env.GH.EnsureLabels(ctx,
-			[]string{wc.QueueLabel, wc.InProgressLabel, wc.NeedsInfoLabel, wc.BlockedLabel}); err != nil {
+		if err := env.GH.EnsureLabels(ctx, workLabels(wc)); err != nil {
 			fmt.Fprintf(os.Stderr, "work labels: %v (continuing)\n", err)
 		}
 		worker, err := work.New(env)
 		if err != nil {
 			fatal(err)
+		}
+		if len(validate) > 0 {
+			worker.SetValidationCommands(validate)
 		}
 		if *issueNumber > 0 {
 			if *fresh {
@@ -282,6 +285,23 @@ func main() {
 	}
 }
 
+func workLabels(wc *config.WorkConfig) []string {
+	labels := []string{wc.QueueLabel, wc.InProgressLabel, wc.NeedsInfoLabel, wc.BlockedLabel}
+	if r := wc.Retrospective; r != nil && r.Enabled {
+		labels = append(labels, r.Label)
+	}
+	return labels
+}
+
+type stringList []string
+
+func (s *stringList) String() string { return strings.Join(*s, ", ") }
+
+func (s *stringList) Set(value string) error {
+	*s = append(*s, value)
+	return nil
+}
+
 func mustLoad(dir string) *config.Deployment {
 	if dir == "" {
 		fatal(fmt.Errorf("--deployment is required"))
@@ -301,7 +321,7 @@ func fatal(err error) {
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage: agents <scan|work|serve|validate|admin|version> [flags]
   scan     --deployment <dir> [--group g] [--scope diff|full] [--agent name]
-  work     --deployment <dir> [--once] [--issue N [--fresh|--from state]]
+  work     --deployment <dir> [--once] [--issue N [--fresh|--from state]] [--validate cmd]
   serve    --deployment <dir>
   validate --deployment <dir>
   admin    create <username> --deployment <dir>

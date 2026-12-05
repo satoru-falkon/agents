@@ -59,7 +59,10 @@ Labels are the queue and the durable state: `queue_label`,
 `in_progress_label`, `needs_info_label`, and `blocked_label`. Every stage is
 checkpointed in SQLite, so a restarted process resumes where it stopped. The
 worker uses the deployment's `validation_commands` and opens draft PRs by
-default. The dashboard's **Jobs** tab shows the active job, its current stage,
+default. An optional `modes.work.retrospective` step reviews a finished or
+parked run and files up to `max_issues` evidence-backed improvement issues
+(default label `agent-improvement`). The dashboard's **Jobs** tab shows the
+active job, its current stage,
 scope and acceptance criteria, plan, validation evidence, reviews, timeline,
 and PR link; it refreshes live as the worker records transitions.
 

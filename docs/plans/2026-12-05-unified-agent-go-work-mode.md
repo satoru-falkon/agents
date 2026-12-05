@@ -118,6 +118,15 @@ belong in the deployment directory, never in this repository.
 `validate` rejects a deployment that enables neither mode, and work-mode
 deployments must have at least one triage profile and one validation command.
 
+## Retrospective
+
+`modes.work.retrospective` is optional. After a job reaches `done` or
+`blocked`, the worker sends the issue, scope, criteria, plan, validation,
+reviews, and transition timeline to the review model and asks for a small
+JSON set of improvement issues. Each issue is filed with the configured label
+(default `agent-improvement`), deduplicated by open title, capped by
+`max_issues`, and recorded in the job checkpoint. A clean run files nothing.
+
 ## Deferred
 
 - Full dashboard Jobs controls (v1 has a live Jobs list and a detail page with
