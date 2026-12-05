@@ -103,6 +103,36 @@ func TestJobDetailNotFound(t *testing.T) {
 	}
 }
 
+func TestWorkOnlyRootRedirectsToJobs(t *testing.T) {
+	dep := workDeployment(t)
+	dep.Config.Agents = nil
+	srv, _ := newTestDashServer(t, dep)
+	rec := get(srv, loginCookie(t, srv), "/")
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusFound)
+	}
+	if loc := rec.Header().Get("Location"); loc != "/jobs" {
+		t.Fatalf("Location = %q, want /jobs", loc)
+	}
+}
+
+func TestWorkOnlyNavHidesRuns(t *testing.T) {
+	dep := workDeployment(t)
+	dep.Config.Agents = nil
+	srv, _ := newTestDashServer(t, dep)
+	rec := get(srv, loginCookie(t, srv), "/jobs")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, ">Runs</a>") {
+		t.Fatal("Runs nav link shown in a work-only deployment")
+	}
+	if !strings.Contains(body, ">Jobs</a>") {
+		t.Fatal("Jobs nav link missing in a work-only deployment")
+	}
+}
+
 func TestJobsNavHiddenWithoutWorkMode(t *testing.T) {
 	dep := testDeployment(t)
 	srv, _ := newTestDashServer(t, dep)

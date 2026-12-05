@@ -13,7 +13,7 @@
 <header class="nav">
   <a class="brand" href="/">agents</a>
   <nav>
-    <a href="/">Runs</a>
+    {{if .Scan}}<a href="/">Runs</a>{{end}}
     {{if .Work}}<a href="/jobs">Jobs</a>{{end}}
     <a href="/findings">Findings</a>
     <a href="/skills">Skills</a>
