@@ -1,0 +1,59 @@
+{
+  "repo": {
+    "github": "your-org/your-repo",
+    "path": "/path/to/your/checkout",
+    "base_branch": "main"
+  },
+  "github": {
+    "token_env": "AGENTS_GITHUB_TOKEN",
+    "issue_labels": ["agent-scan"],
+    "sync_interval_minutes": 15
+  },
+  "runners": {
+    "opencode": { "command": "opencode" }
+  },
+  "defaults": {
+    "runner": "opencode",
+    "model": "opencode-go/deepseek-v4.1-flash",
+    "timeout_minutes": 30
+  },
+  "triage": {
+    "runner": "opencode",
+    "model": "opencode-go/deepseek-v4.1-flash"
+  },
+  "agents": [],
+  "schedules": {},
+  "scan": { "max_parallel_agents": 2, "max_findings_per_agent_per_run": 10 },
+  "skills": { "git_commit": false, "max_bytes": 32768 },
+  "dashboard": {
+    "host": "127.0.0.1",
+    "port": 46180,
+    "origin": "http://127.0.0.1:46180",
+    "session_ttl_hours": 24,
+    "cookie_secure": false
+  },
+  "retention": { "finished_run_days": 60 },
+  "modes": {
+    "work": {
+      "enabled": true,
+      "queue_label": "agent:ready",
+      "in_progress_label": "agent:in-progress",
+      "needs_info_label": "agent:needs-human",
+      "blocked_label": "agent:blocked",
+      "poll_minutes": 5,
+      "branch_prefix": "agent/issue-",
+      "worktree_dir": "var/worktrees",
+      "validation_commands": ["make check"],
+      "attribution": "the agents issue worker",
+      "draft_pr": true,
+      "profiles": [
+        { "id": "product-manager", "file": "../../internal/work/profiles/product-manager.md", "phases": ["triage"] },
+        { "id": "software-architect", "file": "../../internal/work/profiles/software-architect.md", "phases": ["plan_review"] },
+        { "id": "user-expert", "file": "../../internal/work/profiles/user-expert.md", "phases": ["plan_review"] },
+        { "id": "qa", "file": "../../internal/work/profiles/qa.md", "phases": ["plan_review"] },
+        { "id": "security", "file": "../../internal/work/profiles/security.md", "phases": ["plan_review", "risk_review"], "when": ["(?i)\\bauth", "(?i)\\bpermission", "(?i)\\bsecret", "(?i)\\bupload"] },
+        { "id": "database", "file": "../../internal/work/profiles/database.md", "phases": ["risk_review"], "when": ["(?i)\\bmigration", "(?i)\\bschema", "(?i)\\bindex", "(?i)\\bforeign key"] }
+      ]
+    }
+  }
+}

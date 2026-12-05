@@ -9,7 +9,19 @@ mistake again, so accuracy improves the longer you run it.
 
 The engine is a single Go binary with no knowledge of any particular product
 or codebase — everything domain-specific (config, agent profiles, learned
-skill files) lives in a **deployment directory** that you own and edit.
+skill files, validation commands) lives in a **deployment directory** that you
+own and edit.
+
+It has two config-selected modes:
+
+| Mode | What it does |
+|---|---|
+| `scan` | Read-only specialist agents file deduplicated findings as GitHub issues. |
+| `work` | Claim a labelled issue, triage it, plan, implement in an isolated worktree, validate, review, and open a draft PR. |
+
+A deployment can enable either or both. See
+[docs/plans/2026-12-05-unified-agent-go-work-mode.md](docs/plans/2026-12-05-unified-agent-go-work-mode.md)
+for the work-mode design.
 
 ## Quickstart
 
@@ -30,6 +42,27 @@ agents scan --deployment .
 `agents scan` runs one scan synchronously and exits — good for a first try,
 for CI, or for anyone who'd rather drive scheduling from system cron than
 the engine's own scheduler (see below).
+
+## Work mode
+
+Enable `modes.work` in `config.json` (see `examples/work-mode/`) to turn
+labelled issues into reviewed pull requests:
+
+```sh
+agents work --deployment . --once            # process at most one queued issue
+agents work --deployment . --issue 42        # process exactly #42
+agents work --deployment . --issue 42 --fresh  # discard the job checkpoint and retry #42
+agents serve --deployment .                  # poll continuously + dashboard
+```
+
+Labels are the queue and the durable state: `queue_label`,
+`in_progress_label`, `needs_info_label`, and `blocked_label`. Every stage is
+checkpointed in SQLite, so a restarted process resumes where it stopped. The
+worker uses the deployment's `validation_commands` and opens draft PRs by
+default.
+
+Keep scan findings and work tickets on separate labels. A scan finding is
+filed for review; promoting it to the work queue is a deliberate label change.
 
 ## Run with Docker
 

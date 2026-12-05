@@ -83,6 +83,7 @@ func (e *StatusError) Error() string {
 
 type Issue struct {
 	Number      int
+	Title       string
 	State       string
 	StateReason string
 	Body        string
@@ -92,6 +93,7 @@ type Issue struct {
 
 type wireIssue struct {
 	Number      int       `json:"number"`
+	Title       string    `json:"title"`
 	State       string    `json:"state"`
 	StateReason string    `json:"state_reason"`
 	Body        string    `json:"body"`
@@ -152,7 +154,7 @@ func (c *Client) ListUpdatedIssues(ctx context.Context, label string, since time
 	}
 	out := make([]Issue, 0, len(wire))
 	for _, w := range wire {
-		i := Issue{Number: w.Number, State: w.State, StateReason: w.StateReason,
+		i := Issue{Number: w.Number, Title: w.Title, State: w.State, StateReason: w.StateReason,
 			Body: w.Body, UpdatedAt: w.UpdatedAt}
 		for _, l := range w.Labels {
 			i.Labels = append(i.Labels, l.Name)
@@ -160,6 +162,74 @@ func (c *Client) ListUpdatedIssues(ctx context.Context, label string, since time
 		out = append(out, i)
 	}
 	return out, nil
+}
+
+// ListOpenIssues returns open issues carrying label, oldest first.
+func (c *Client) ListOpenIssues(ctx context.Context, label string) ([]Issue, error) {
+	q := url.Values{"labels": {label}, "state": {"open"}, "per_page": {"100"},
+		"sort": {"created"}, "direction": {"asc"}}
+	var wire []wireIssue
+	if err := c.do(ctx, "GET", "/repos/"+c.repo+"/issues?"+q.Encode(), nil, &wire); err != nil {
+		return nil, err
+	}
+	out := make([]Issue, 0, len(wire))
+	for _, w := range wire {
+		i := Issue{Number: w.Number, Title: w.Title, State: w.State, StateReason: w.StateReason,
+			Body: w.Body, UpdatedAt: w.UpdatedAt}
+		for _, l := range w.Labels {
+			i.Labels = append(i.Labels, l.Name)
+		}
+		out = append(out, i)
+	}
+	return out, nil
+}
+
+func (c *Client) GetIssue(ctx context.Context, number int) (*Issue, error) {
+	var w wireIssue
+	if err := c.do(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d", c.repo, number), nil, &w); err != nil {
+		return nil, err
+	}
+	i := &Issue{Number: w.Number, Title: w.Title, State: w.State, StateReason: w.StateReason,
+		Body: w.Body, UpdatedAt: w.UpdatedAt}
+	for _, l := range w.Labels {
+		i.Labels = append(i.Labels, l.Name)
+	}
+	return i, nil
+}
+
+func (c *Client) AddLabels(ctx context.Context, number int, labels ...string) error {
+	if len(labels) == 0 {
+		return nil
+	}
+	return c.do(ctx, "POST", fmt.Sprintf("/repos/%s/issues/%d/labels", c.repo, number),
+		map[string][]string{"labels": labels}, nil)
+}
+
+func (c *Client) RemoveLabel(ctx context.Context, number int, label string) error {
+	err := c.do(ctx, "DELETE", fmt.Sprintf("/repos/%s/issues/%d/labels/%s", c.repo, number, url.PathEscape(label)), nil, nil)
+	var se *StatusError
+	if errors.As(err, &se) && se.Code == http.StatusNotFound {
+		return nil
+	}
+	return err
+}
+
+func (c *Client) Comment(ctx context.Context, number int, body string) error {
+	var out map[string]any
+	return c.do(ctx, "POST", fmt.Sprintf("/repos/%s/issues/%d/comments", c.repo, number),
+		map[string]string{"body": body}, &out)
+}
+
+// CreatePullRequest opens a pull request and returns its number and URL.
+func (c *Client) CreatePullRequest(ctx context.Context, title, head, base, body string, draft bool) (int, string, error) {
+	var out struct {
+		Number  int    `json:"number"`
+		HTMLURL string `json:"html_url"`
+	}
+	err := c.do(ctx, "POST", "/repos/"+c.repo+"/pulls", map[string]any{
+		"title": title, "head": head, "base": base, "body": body, "draft": draft,
+	}, &out)
+	return out.Number, out.HTMLURL, err
 }
 
 func (c *Client) Reopen(ctx context.Context, number int) error {
