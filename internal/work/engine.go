@@ -33,6 +33,7 @@ type GitHub interface {
 	RemoveLabel(ctx context.Context, number int, label string) error
 	Comment(ctx context.Context, number int, body string) error
 	CreatePullRequest(ctx context.Context, title, head, base, body string, draft bool) (int, string, error)
+	CreateIssue(ctx context.Context, title, body string, labels []string) (int, error)
 }
 
 // Repo is the git subset the worker needs. The production adapter is
@@ -72,6 +73,8 @@ type Checkpoint struct {
 	Reviews            []Review          `json:"reviews,omitempty"`
 	Validation         []ValidationCheck `json:"validation,omitempty"`
 	ModelAttribution   []string          `json:"model_attribution,omitempty"`
+	Retrospective      string            `json:"retrospective,omitempty"`
+	RetroIssues        []int             `json:"retro_issues,omitempty"`
 }
 
 type Review struct {
@@ -114,7 +117,15 @@ type Engine struct {
 	reviewTimeout time.Duration
 	profiles      []profile
 	triageIndex   int
+	retro         *retroConfig
 	log           io.Writer
+}
+
+type retroConfig struct {
+	label        string
+	maxIssues    int
+	timeout      time.Duration
+	instructions string
 }
 
 // New builds the worker from the shared scan environment.
@@ -165,6 +176,21 @@ func newEngine(dep *config.Deployment, st *store.Store, gh GitHub, repo Repo, r 
 	if e.triageIndex < 0 {
 		return nil, errors.New("work mode needs a triage profile")
 	}
+	if rc := cfg.Retrospective; rc != nil && rc.Enabled {
+		instructions := defaultRetroInstructions
+		if rc.Prompt != "" {
+			raw, err := os.ReadFile(filepath.Join(dep.Dir, rc.Prompt))
+			if err != nil {
+				return nil, fmt.Errorf("retrospective prompt: %w", err)
+			}
+			instructions = strings.TrimSpace(string(raw))
+		}
+		e.retro = &retroConfig{
+			label: rc.Label, maxIssues: rc.MaxIssues,
+			timeout:      time.Duration(rc.TimeoutMinutes) * time.Minute,
+			instructions: instructions,
+		}
+	}
 	return e, nil
 }
 
@@ -197,6 +223,7 @@ func (e *Engine) RunOnce(ctx context.Context) (*github.Issue, error) {
 // Process runs an issue from its current checkpoint to a parked or published
 // state. Every stage persists before the next starts.
 func (e *Engine) Process(ctx context.Context, issue github.Issue) error {
+	defer e.maybeRetrospect(issue)
 	job, err := e.store.GetJob(issue.Number)
 	if err != nil {
 		return err
