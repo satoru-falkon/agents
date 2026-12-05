@@ -202,12 +202,15 @@ func (e *Engine) Process(ctx context.Context, issue github.Issue) error {
 		return err
 	}
 	if job == nil {
-		job, err = e.store.CreateJob(issue.Number, stateQueued)
+		job, err = e.store.CreateJob(issue.Number, issue.Title, stateQueued)
 		if err != nil {
 			return err
 		}
 	}
 	_ = e.gh.AddLabels(ctx, issue.Number, e.cfg.InProgressLabel)
+	if job.Title == "" {
+		job.Title = issue.Title
+	}
 	if job.Branch == "" {
 		job.Branch = fmt.Sprintf("%s%d", e.cfg.BranchPrefix, issue.Number)
 	}

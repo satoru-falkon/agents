@@ -59,7 +59,9 @@ Labels are the queue and the durable state: `queue_label`,
 `in_progress_label`, `needs_info_label`, and `blocked_label`. Every stage is
 checkpointed in SQLite, so a restarted process resumes where it stopped. The
 worker uses the deployment's `validation_commands` and opens draft PRs by
-default.
+default. The dashboard's **Jobs** tab shows the active job, its current stage,
+scope and acceptance criteria, plan, validation evidence, reviews, timeline,
+and PR link; it refreshes live as the worker records transitions.
 
 Keep scan findings and work tickets on separate labels. A scan finding is
 filed for review; promoting it to the work queue is a deliberate label change.

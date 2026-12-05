@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>#{{.Job.IssueNumber}} — agents</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body data-live="1">
+{{template "nav" .}}
+<main>
+  <p class="crumbs"><a href="/jobs">← Work jobs</a></p>
+  <h1>#{{.Job.IssueNumber}}{{if .Job.Title}} — {{.Job.Title}}{{end}}</h1>
+  <div class="meta">
+    <span class="chip chip-{{.Job.State}}">{{.Job.State}}</span>
+    <strong>{{.Job.Stage}}</strong> · {{.Job.Duration}} · updated {{.Job.Updated}}
+  </div>
+  <div class="hero-actions">
+    {{if .Job.IssueURL}}<a href="{{.Job.IssueURL}}" target="_blank" rel="noopener">Issue ↗</a>{{end}}
+    {{if .Job.PRURL}}<a href="{{.Job.PRURL}}" target="_blank" rel="noopener">Pull request ↗</a>{{end}}
+  </div>
+
+  <div class="stepper">
+    {{range .Job.Stages}}<div class="step{{if .Done}} done{{end}}{{if .Current}} current{{end}}{{if .Parked}} parked{{end}}">{{.Label}}</div>{{end}}
+  </div>
+
+  {{if .Job.Error}}<div class="banner banner-error"><pre>{{.Job.Error}}</pre></div>{{end}}
+
+  <div class="cards">
+    <section class="card">
+      <h2>Scope</h2>
+      {{if .Job.Checkpoint.Scope}}<p>{{.Job.Checkpoint.Scope}}</p>{{else}}<p class="muted">Not recorded yet.</p>{{end}}
+    </section>
+    <section class="card">
+      <h2>Acceptance criteria</h2>
+      {{if .Job.Checkpoint.AcceptanceCriteria}}
+      <ol>
+        {{range .Job.Checkpoint.AcceptanceCriteria}}<li>{{.}}</li>{{end}}
+      </ol>
+      {{else}}<p class="muted">Not recorded yet.</p>{{end}}
+    </section>
+  </div>
+
+  {{if .Job.Checkpoint.Questions}}
+  <section class="card">
+    <h2>Open questions</h2>
+    <ul>{{range .Job.Checkpoint.Questions}}<li>{{.}}</li>{{end}}</ul>
+  </section>
+  {{end}}
+
+  <section class="card">
+    <h2>Validation</h2>
+    {{if .Job.Checkpoint.Validation}}
+    <p class="muted">{{.ValidationOK}} passed · {{.ValidationFail}} failed</p>
+    <table>
+      <thead><tr><th>Command</th><th>Status</th><th>Evidence</th></tr></thead>
+      <tbody>
+        {{range .Job.Checkpoint.Validation}}
+        <tr>
+          <td><code>{{.Command}}</code></td>
+          <td><span class="chip chip-{{.Status}}">{{.Status}}</span></td>
+          <td><details><summary>{{.DurationMS}} ms</summary><pre>{{.Evidence}}</pre></details></td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+    {{else}}<p class="muted">Not run yet.</p>{{end}}
+  </section>
+
+  <section class="card">
+    <h2>Reviews</h2>
+    {{if .Job.Checkpoint.Reviews}}
+    <p class="muted">{{.BlockingCount}} blocking · {{.ImportantCount}} important · {{.SuggestionCount}} suggestions</p>
+    {{range .Job.Checkpoint.Reviews}}
+    <details class="review">
+      <summary><strong>{{.Agent}}</strong> — {{len .Blocking}} blocking, {{len .Important}} important, {{len .Suggestions}} suggestions</summary>
+      {{range .Blocking}}
+      <div class="finding finding-blocking">
+        <strong>{{.Summary}}</strong>
+        <p>{{.Details}}</p>
+        {{if .Location}}<p class="muted">{{.Location}}</p>{{end}}
+        {{if .Recommendation}}<p><em>{{.Recommendation}}</em></p>{{end}}
+      </div>
+      {{end}}
+      {{range .Important}}
+      <div class="finding finding-important">
+        <strong>{{.Summary}}</strong>
+        <p>{{.Details}}</p>
+        {{if .Location}}<p class="muted">{{.Location}}</p>{{end}}
+        {{if .Recommendation}}<p><em>{{.Recommendation}}</em></p>{{end}}
+      </div>
+      {{end}}
+      {{range .Suggestions}}
+      <div class="finding">
+        <strong>{{.Summary}}</strong>
+        <p>{{.Details}}</p>
+        {{if .Recommendation}}<p><em>{{.Recommendation}}</em></p>{{end}}
+      </div>
+      {{end}}
+    </details>
+    {{end}}
+    {{else}}<p class="muted">No review has run yet.</p>{{end}}
+  </section>
+
+  <section class="card">
+    <h2>Run</h2>
+    <dl class="fields">
+      <dt>Branch</dt><dd><code>{{if .Job.Branch}}{{.Job.Branch}}{{else}}—{{end}}</code></dd>
+      <dt>Worktree</dt><dd><code>{{if .Job.Worktree}}{{.Job.Worktree}}{{else}}—{{end}}</code></dd>
+      <dt>Commit</dt><dd><code>{{if .Job.Checkpoint.CommitSHA}}{{.Job.Checkpoint.CommitSHA}}{{else}}—{{end}}</code></dd>
+      <dt>Started</dt><dd>{{if .Job.Started}}{{.Job.Started}}{{else}}—{{end}}</dd>
+      <dt>Finished</dt><dd>{{if .Job.Finished}}{{.Job.Finished}}{{else}}—{{end}}</dd>
+      <dt>Models</dt><dd>{{range .Job.Checkpoint.ModelAttribution}}<code>{{.}}</code> {{else}}—{{end}}</dd>
+    </dl>
+  </section>
+
+  {{if .Job.Checkpoint.Plan}}
+  <section class="card">
+    <details>
+      <summary><strong>Plan</strong></summary>
+      <pre>{{.Job.Checkpoint.Plan}}</pre>
+    </details>
+  </section>
+  {{end}}
+
+  <section class="card">
+    <h2>Timeline</h2>
+    {{if .Events}}
+    <ol class="timeline">
+      {{range .Events}}
+      <li>
+        <time>{{.Time}}</time>
+        <span class="chip chip-{{.State}}">{{.State}}</span>
+        <span>{{.Detail}}</span>
+      </li>
+      {{end}}
+    </ol>
+    {{else}}<p class="muted">No transitions recorded yet.</p>{{end}}
+  </section>
+</main>
+</body>
+</html>

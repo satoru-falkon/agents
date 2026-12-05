@@ -61,17 +61,19 @@ func (h *sseHub) broadcast() {
 }
 
 // changeStamp is a cheap fingerprint of "has anything worth reloading a
-// dashboard page for changed", computed from five aggregate queries: the
-// newest run, whether any run is still in flight, the newest agent run and
-// its most recent finish time, and the most recently touched finding.
-// Watcher polls this every pollInterval and broadcasts to the hub whenever
-// it differs from the previous poll.
+// dashboard page for changed", computed from aggregate queries: the newest
+// run, whether any run is still in flight, the newest agent run and its most
+// recent finish time, the most recently touched finding, and the work jobs /
+// job events. Watcher polls this every pollInterval and broadcasts to the hub
+// whenever it differs from the previous poll.
 type changeStamp struct {
 	maxRunID            int64
 	unfinishedRuns      int64
 	maxAgentRunID       int64
 	maxAgentRunFinished string
 	maxFindingUpdated   string
+	maxJobUpdated       string
+	maxJobEventID       int64
 }
 
 // computeChangeStamp runs the five queries described on changeStamp. Each
@@ -92,6 +94,12 @@ func (s *Server) computeChangeStamp() (changeStamp, error) {
 		return changeStamp{}, err
 	}
 	if err := s.st.DB.QueryRow(`SELECT COALESCE(MAX(updated_at), '') FROM findings`).Scan(&st.maxFindingUpdated); err != nil {
+		return changeStamp{}, err
+	}
+	if err := s.st.DB.QueryRow(`SELECT COALESCE(MAX(updated_at), '') FROM jobs`).Scan(&st.maxJobUpdated); err != nil {
+		return changeStamp{}, err
+	}
+	if err := s.st.DB.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM job_events`).Scan(&st.maxJobEventID); err != nil {
 		return changeStamp{}, err
 	}
 	return st, nil

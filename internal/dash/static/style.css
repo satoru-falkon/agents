@@ -161,3 +161,205 @@ pre {
   background: #dcfce7;
   border-bottom: 1px solid var(--border);
 }
+
+/* --- work jobs ---------------------------------------------------------- */
+
+:root {
+  --ok: #16a34a;
+  --info: #2563eb;
+  --warn: #d97706;
+  --err: #dc2626;
+}
+
+.muted,
+.empty,
+.crumbs {
+  color: var(--muted);
+}
+
+.crumbs a {
+  text-decoration: none;
+}
+
+.job-heroes {
+  display: grid;
+  gap: 1rem;
+  margin: 1rem 0;
+}
+
+.job-hero {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1rem 1.25rem;
+}
+
+.hero-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.job-title {
+  font-size: 1.15rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  color: var(--muted);
+  font-size: 0.9em;
+  margin-top: 0.25rem;
+}
+
+.stepper {
+  display: flex;
+  gap: 0.25rem;
+  margin: 1rem 0 0.25rem;
+}
+
+.step {
+  flex: 1;
+  min-width: 64px;
+  border-top: 4px solid var(--border);
+  padding-top: 0.4rem;
+  font-size: 0.78em;
+  color: var(--muted);
+}
+
+.step.done {
+  border-color: var(--ok);
+  color: inherit;
+}
+
+.step.current {
+  border-color: var(--info);
+  color: inherit;
+  font-weight: 650;
+}
+
+.step.parked {
+  border-color: var(--warn);
+  color: inherit;
+  font-weight: 650;
+}
+
+.hero-actions {
+  display: flex;
+  gap: 1rem;
+  margin-top: 0.75rem;
+  font-size: 0.9em;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 1rem;
+  margin: 1rem 0;
+}
+
+.card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1rem 1.1rem;
+  margin: 1rem 0;
+}
+
+.card h2 {
+  font-size: 1rem;
+  margin: 0 0 0.5rem;
+}
+
+.cards .card {
+  margin: 0;
+}
+
+.banner {
+  border-radius: 8px;
+  padding: 0.6rem 0.9rem;
+  margin: 0.75rem 0;
+}
+
+.banner-error {
+  background: color-mix(in srgb, var(--err) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--err) 35%, transparent);
+}
+
+.banner pre {
+  margin: 0;
+  background: transparent;
+}
+
+.timeline {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.timeline li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.timeline time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 8.5em;
+}
+
+.review {
+  border-top: 1px solid var(--border);
+  padding: 0.5rem 0;
+}
+
+.review summary {
+  cursor: pointer;
+}
+
+.finding {
+  border-left: 3px solid var(--border);
+  padding: 0.35rem 0.6rem;
+  margin: 0.4rem 0;
+}
+
+.finding p {
+  margin: 0.25rem 0;
+}
+
+.finding-blocking {
+  border-color: var(--err);
+}
+
+.finding-important {
+  border-color: var(--warn);
+}
+
+.chip-done,
+.chip-passed {
+  background: color-mix(in srgb, var(--ok) 20%, transparent);
+}
+
+.chip-blocked,
+.chip-failed,
+.chip-needs_info {
+  background: color-mix(in srgb, var(--err) 18%, transparent);
+}
+
+.chip-publishing,
+.chip-validating,
+.chip-reviewing_plan,
+.chip-reviewing_change {
+  background: color-mix(in srgb, var(--info) 16%, transparent);
+}
+
+code {
+  font-size: 0.9em;
+}

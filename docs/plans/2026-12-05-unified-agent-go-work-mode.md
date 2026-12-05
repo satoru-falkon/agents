@@ -120,7 +120,8 @@ deployments must have at least one triage profile and one validation command.
 
 ## Deferred
 
-- Full dashboard Jobs controls (v1 has a read-only Jobs table; approve/retry/
+- Full dashboard Jobs controls (v1 has a live Jobs list and a detail page with
+  stage, criteria, plan, validation, reviews, timeline, and PR; approve/retry/
   abandon actions are not wired yet).
 - Multiple concurrent issues: v1 processes one issue at a time.
 - Risk approval UI: v1 parks and requires an operator comment; dashboard
