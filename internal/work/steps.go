@@ -258,6 +258,10 @@ func (e *Engine) runValidation(ctx context.Context, dir string) ([]ValidationChe
 }
 
 func (e *Engine) reviewChange(ctx context.Context, issue github.Issue, job *store.Job, cp *Checkpoint) error {
+	if e.cfg.SkipChangeReview {
+		job.Checkpoint = mustJSON(cp)
+		return e.transition(job, statePublishing, "change review skipped by config")
+	}
 	diff, err := e.repo.Diff(ctx, job.Worktree)
 	if err != nil {
 		return err

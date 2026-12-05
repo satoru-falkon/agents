@@ -62,6 +62,7 @@ type WorkConfig struct {
 	ReviewTimeoutMinutes int                  `json:"review_timeout_minutes"`
 	PlanReviewProfiles   int                  `json:"plan_review_profiles"`
 	ChangeReviewProfiles int                  `json:"change_review_profiles"`
+	SkipChangeReview     bool                 `json:"skip_change_review"`
 	Retrospective        *RetrospectiveConfig `json:"retrospective,omitempty"`
 }
 
