@@ -1,5 +1,7 @@
 # agents
 
+[![CI](https://github.com/satoru-falkon/agents/actions/workflows/ci.yml/badge.svg)](https://github.com/satoru-falkon/agents/actions/workflows/ci.yml)
+
 `agents` runs scheduled scans of your repository using a fleet of specialist
 AI agents (security, test coverage, and whatever else you configure), each
 looking for a different class of problem. Findings are deduplicated and
