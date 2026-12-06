@@ -73,6 +73,7 @@ type Checkpoint struct {
 	Reviews            []Review          `json:"reviews,omitempty"`
 	Validation         []ValidationCheck `json:"validation,omitempty"`
 	ModelAttribution   []string          `json:"model_attribution,omitempty"`
+	EscalatedModel     string            `json:"escalated_model,omitempty"`
 	Retrospective      string            `json:"retrospective,omitempty"`
 	RetroIssues        []int             `json:"retro_issues,omitempty"`
 }
@@ -116,6 +117,7 @@ type Engine struct {
 	timeout       time.Duration
 	reviewTimeout time.Duration
 	planMaxBytes  int
+	escalation    *config.EscalationConfig
 	profiles      []profile
 	triageIndex   int
 	retro         *retroConfig
@@ -150,6 +152,7 @@ func newEngine(dep *config.Deployment, st *store.Store, gh GitHub, repo Repo, r 
 		timeout:       time.Duration(cfg.TimeoutMinutes) * time.Minute,
 		reviewTimeout: time.Duration(cfg.ReviewTimeoutMinutes) * time.Minute,
 		planMaxBytes:  cfg.PlanMaxBytes,
+		escalation:    cfg.Escalation,
 		triageIndex:   -1,
 		log:           os.Stderr,
 	}
@@ -278,6 +281,10 @@ func (e *Engine) Process(ctx context.Context, issue github.Issue) error {
 			return fmt.Errorf("unknown job state %q", job.State)
 		}
 		if stageErr != nil {
+			if runner.IsLimit(stageErr) {
+				_ = e.gh.RemoveLabel(ctx, issue.Number, e.cfg.InProgressLabel)
+				return stageErr
+			}
 			return e.park(ctx, job, stateBlocked, job.State, stageErr)
 		}
 		if job.State == stateDone || job.State == stateBlocked || job.State == stateNeedsInfo {
@@ -358,48 +365,109 @@ func (e *Engine) modelFor(stage string) string {
 	return e.model
 }
 
-func (e *Engine) ask(ctx context.Context, worktree, prompt string, readOnly bool, model string) (string, error) {
-	res, err := e.run.Run(ctx, runner.RunRequest{
-		Prompt: prompt, Model: model, WorkDir: worktree,
-		Timeout: e.timeout, ReadOnly: readOnly,
-	})
-	if err != nil {
-		return "", err
+// modelsFor returns the stage's primary and optional fallback model, in order.
+// A free model that hits its own limit falls through to the paid one.
+func (e *Engine) modelsFor(stage string) []string {
+	primary := e.modelFor(stage)
+	out := []string{primary}
+	if fallback := e.cfg.ModelFallbacks[stage]; fallback != "" && fallback != primary {
+		out = append(out, fallback)
 	}
-	return res.RawOutput, nil
+	return out
 }
 
-func (e *Engine) askReadOnly(ctx context.Context, worktree, prompt, model string) (string, error) {
-	return e.askGuarded(ctx, worktree, prompt, e.timeout, model)
+func (e *Engine) planningModels(cp *Checkpoint) []string {
+	if cp.EscalatedModel != "" && e.escalation != nil {
+		return withFallback(e.escalation.PlanningModel, e.modelFor("planning"))
+	}
+	return e.modelsFor("planning")
+}
+
+func (e *Engine) reviewModels(cp *Checkpoint) []string {
+	if cp.EscalatedModel != "" && e.escalation != nil {
+		return withFallback(e.escalation.ReviewModel, e.modelFor("review"))
+	}
+	return e.modelsFor("review")
+}
+
+func withFallback(primary, fallback string) []string {
+	out := []string{primary}
+	if fallback != "" && fallback != primary {
+		out = append(out, fallback)
+	}
+	return out
+}
+
+func (e *Engine) ask(ctx context.Context, worktree, prompt string, readOnly bool, models []string) (string, error) {
+	var last error
+	for _, model := range normalizedModels(models, e.model) {
+		res, err := e.run.Run(ctx, runner.RunRequest{
+			Prompt: prompt, Model: model, WorkDir: worktree,
+			Timeout: e.timeout, ReadOnly: readOnly,
+		})
+		if err == nil {
+			return res.RawOutput, nil
+		}
+		last = err
+	}
+	if last == nil {
+		last = errors.New("no model configured")
+	}
+	return "", last
+}
+
+func (e *Engine) askReadOnly(ctx context.Context, worktree, prompt string, models []string) (string, error) {
+	return e.askGuarded(ctx, worktree, prompt, e.timeout, models)
 }
 
 // askReview runs a review with a shorter timeout. The issue, plan, criteria,
 // and diff are already in the prompt; the bound keeps a wandering review from
 // stalling the queue.
-func (e *Engine) askReview(ctx context.Context, worktree, prompt string) (string, error) {
-	return e.askGuarded(ctx, worktree, prompt, e.reviewTimeout, e.modelFor("review"))
+func (e *Engine) askReview(ctx context.Context, worktree, prompt string, models []string) (string, error) {
+	return e.askGuarded(ctx, worktree, prompt, e.reviewTimeout, models)
 }
 
-func (e *Engine) askGuarded(ctx context.Context, worktree, prompt string, timeout time.Duration, model string) (string, error) {
+func (e *Engine) askGuarded(ctx context.Context, worktree, prompt string, timeout time.Duration, models []string) (string, error) {
 	before, err := e.repo.Dirty(ctx, worktree)
 	if err != nil {
 		return "", err
 	}
-	res, err := e.run.Run(ctx, runner.RunRequest{
-		Prompt: prompt, Model: model, WorkDir: worktree,
-		Timeout: timeout, ReadOnly: true,
-	})
-	if err != nil {
-		return "", err
+	var last error
+	for _, model := range normalizedModels(models, e.model) {
+		res, err := e.run.Run(ctx, runner.RunRequest{
+			Prompt: prompt, Model: model, WorkDir: worktree,
+			Timeout: timeout, ReadOnly: true,
+		})
+		if err != nil {
+			last = err
+			continue
+		}
+		after, err := e.repo.Dirty(ctx, worktree)
+		if err != nil {
+			return "", err
+		}
+		if !before && after {
+			return "", errors.New("read-only step modified the worktree")
+		}
+		return res.RawOutput, nil
 	}
-	after, err := e.repo.Dirty(ctx, worktree)
-	if err != nil {
-		return "", err
+	if last == nil {
+		last = errors.New("no model configured")
 	}
-	if !before && after {
-		return "", errors.New("read-only step modified the worktree")
+	return "", last
+}
+
+func normalizedModels(models []string, fallback string) []string {
+	out := make([]string, 0, len(models))
+	for _, model := range models {
+		if model != "" {
+			out = append(out, model)
+		}
 	}
-	return res.RawOutput, nil
+	if len(out) == 0 {
+		out = append(out, fallback)
+	}
+	return out
 }
 
 func hasAnyLabel(labels []string, want ...string) bool {

@@ -108,6 +108,18 @@ func (f *fakeRepo) Push(_ context.Context, _, branch string) error {
 	return nil
 }
 
+type modelRunner struct {
+	repo *fakeRepo
+	reqs []runner.RunRequest
+	fn   func(model, prompt string) (string, error)
+}
+
+func (r *modelRunner) Run(_ context.Context, req runner.RunRequest) (runner.RunResult, error) {
+	r.reqs = append(r.reqs, req)
+	out, err := r.fn(req.Model, req.Prompt)
+	return runner.RunResult{RawOutput: out, Model: req.Model}, err
+}
+
 type fakeRunner struct {
 	repo   *fakeRepo
 	script func(prompt string) (string, error)
@@ -292,6 +304,118 @@ func TestStageModelsAreUsed(t *testing.T) {
 			t.Fatalf("%q used model %q, want %q", marker, seen[marker], model)
 		}
 	}
+}
+
+func TestModelFallbackOnLimit(t *testing.T) {
+	mr := &modelRunner{repo: &fakeRepo{}, fn: func(model, _ string) (string, error) {
+		switch model {
+		case "free#max":
+			return "", &runner.LimitError{Message: "free limit"}
+		case "paid#max":
+			return "ok", nil
+		default:
+			return "", errors.New("unexpected model " + model)
+		}
+	}}
+	e := &Engine{
+		cfg: &config.WorkConfig{
+			Models:         map[string]string{"planning": "free#max"},
+			ModelFallbacks: map[string]string{"planning": "paid#max"},
+		},
+		model: "default", repo: &fakeRepo{}, run: mr,
+		timeout: time.Minute, log: os.Stderr,
+	}
+	out, err := e.askReadOnly(context.Background(), t.TempDir(), "p", e.modelsFor("planning"))
+	if err != nil || out != "ok" {
+		t.Fatalf("fallback failed: out=%q err=%v", out, err)
+	}
+	if len(mr.reqs) != 2 || mr.reqs[0].Model != "free#max" || mr.reqs[1].Model != "paid#max" {
+		t.Fatalf("models tried = %+v", mr.reqs)
+	}
+}
+
+func TestUsageLimitDoesNotPark(t *testing.T) {
+	repo := &fakeRepo{}
+	fr := &fakeRunner{repo: repo}
+	fr.script = func(string) (string, error) {
+		return "", &runner.LimitError{Message: "OpenCode Go 5 hour usage limit reached"}
+	}
+	gh := &fakeGitHub{issue: github.Issue{Number: 42, Title: "Do the thing",
+		Body: "Please do the thing.", Labels: []string{"agent:ready"}}}
+	e, st := newTestEngine(t, []string{"true"}, gh, repo, fr)
+	if _, err := e.RunOnce(context.Background()); !runner.IsLimit(err) {
+		t.Fatalf("RunOnce error = %v, want a limit error", err)
+	}
+	job, _ := st.GetJob(42)
+	if job == nil || job.State != stateQueued {
+		t.Fatalf("job state = %+v, want queued", job)
+	}
+	if contains(gh.added, e.cfg.BlockedLabel) {
+		t.Fatalf("limit parked the job with labels %v", gh.added)
+	}
+	if !contains(gh.removed, e.cfg.InProgressLabel) {
+		t.Fatalf("in-progress label was not released: %v", gh.removed)
+	}
+}
+
+func TestEscalationUsesStrongerPlanAndReview(t *testing.T) {
+	huge := "## Plan\n### Task T1: do it\nFiles: a.py,b.py,c.py\n" + strings.Repeat("x", 300)
+	short := "## Plan\n### Task T1: do it\nFiles: a.py\nFocused validation: go test ./..."
+	repo := &fakeRepo{diff: "diff"}
+	gh := &fakeGitHub{issue: github.Issue{Number: 42, Title: "Do the thing",
+		Body: "Please do the thing.", Labels: []string{"agent:ready"}}}
+	e, st := newTestEngine(t, []string{"true"}, gh, repo, &fakeRunner{repo: repo})
+	mr := &modelRunner{repo: repo, fn: func(model, prompt string) (string, error) {
+		switch {
+		case strings.Contains(prompt, "triaging one issue"):
+			return jsonBlock(TriageResult{Outcome: "ready", Scope: "Do it.",
+				AcceptanceCriteria: []string{"it works"}}), nil
+		case strings.Contains(prompt, "exceeded the simple-plan budget"):
+			return short, nil
+		case strings.Contains(prompt, "Write an implementation plan"):
+			return huge, nil
+		case strings.Contains(prompt, "Review the plan"),
+			strings.Contains(prompt, "Review the implementation diff"):
+			return jsonBlock(reviewReport{}), nil
+		case strings.Contains(prompt, "Implement the approved plan"):
+			repo.dirty = true
+			return "done", nil
+		default:
+			return "", errors.New("unexpected prompt: " + prompt[:min(40, len(prompt))])
+		}
+	}}
+	e.run = mr
+	e.cfg.Models = map[string]string{
+		"triage": "deep/triage", "planning": "deep/plan",
+		"review": "deep/review", "implementation": "paid/impl",
+	}
+	e.escalation = &config.EscalationConfig{
+		Enabled: true, PlanningModel: "mini/plan", ReviewModel: "mini/high",
+		PlanBytes: 200, Criteria: 10, Files: 10,
+	}
+	if _, err := e.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, req := range mr.reqs {
+		seen[req.Model] = true
+	}
+	for _, want := range []string{"deep/triage", "deep/plan", "mini/plan", "mini/high", "paid/impl"} {
+		if !seen[want] {
+			t.Fatalf("model %q was not used: %+v", want, mr.reqs)
+		}
+	}
+	job, _ := st.GetJob(42)
+	if !strings.Contains(job.Checkpoint, `"escalated_model":"mini/high"`) {
+		t.Fatalf("checkpoint missing escalated model: %s", job.Checkpoint)
+	}
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func TestPlanCapRejectsStillLongPlan(t *testing.T) {

@@ -64,8 +64,22 @@ type WorkConfig struct {
 	PlanReviewProfiles   int                  `json:"plan_review_profiles"`
 	ChangeReviewProfiles int                  `json:"change_review_profiles"`
 	SkipChangeReview     bool                 `json:"skip_change_review"`
+	LimitCooldownMinutes int                  `json:"limit_cooldown_minutes"`
 	Models               map[string]string    `json:"models,omitempty"`
+	ModelFallbacks       map[string]string    `json:"model_fallbacks,omitempty"`
+	Escalation           *EscalationConfig    `json:"escalation,omitempty"`
 	Retrospective        *RetrospectiveConfig `json:"retrospective,omitempty"`
+}
+
+// EscalationConfig selects a stronger planning/review model only when the
+// first DeepSeek plan is beyond the simple-ticket budget.
+type EscalationConfig struct {
+	Enabled       bool   `json:"enabled"`
+	PlanningModel string `json:"planning_model"`
+	ReviewModel   string `json:"review_model"`
+	PlanBytes     int    `json:"plan_bytes"`
+	Criteria      int    `json:"criteria"`
+	Files         int    `json:"files"`
 }
 
 // RetrospectiveConfig lets the worker evaluate one run and file a small
@@ -362,6 +376,26 @@ func (c *Config) validateWork(dir string) error {
 	if w.PlanMaxBytes <= 0 {
 		w.PlanMaxBytes = 24000
 	}
+	if w.LimitCooldownMinutes <= 0 {
+		w.LimitCooldownMinutes = 300
+	}
+	if esc := w.Escalation; esc != nil && esc.Enabled {
+		if strings.TrimSpace(esc.PlanningModel) == "" {
+			return fmt.Errorf("modes.work.escalation.planning_model is required")
+		}
+		if esc.ReviewModel == "" {
+			esc.ReviewModel = esc.PlanningModel
+		}
+		if esc.PlanBytes <= 0 {
+			esc.PlanBytes = 12000
+		}
+		if esc.Criteria <= 0 {
+			esc.Criteria = 6
+		}
+		if esc.Files <= 0 {
+			esc.Files = 8
+		}
+	}
 	if w.ReviewTimeoutMinutes <= 0 {
 		w.ReviewTimeoutMinutes = 10
 	}
@@ -381,6 +415,14 @@ func (c *Config) validateWork(dir string) error {
 		}
 		if strings.TrimSpace(model) == "" {
 			return fmt.Errorf("modes.work.models.%s: model is empty", stage)
+		}
+	}
+	for stage, model := range w.ModelFallbacks {
+		if !allowedModels[stage] {
+			return fmt.Errorf("modes.work.model_fallbacks: unknown stage %q", stage)
+		}
+		if strings.TrimSpace(model) == "" {
+			return fmt.Errorf("modes.work.model_fallbacks.%s: model is empty", stage)
 		}
 	}
 	if r := w.Retrospective; r != nil && r.Enabled {
