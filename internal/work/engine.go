@@ -345,9 +345,20 @@ func (e *Engine) transition(job *store.Job, state, detail string) error {
 	return e.store.AddJobEvent(job.IssueNumber, state, detail)
 }
 
-func (e *Engine) ask(ctx context.Context, worktree, prompt string, readOnly bool) (string, error) {
+// modelFor returns the configured model for a stage, falling back to the
+// deployment default.
+func (e *Engine) modelFor(stage string) string {
+	if e.cfg.Models != nil {
+		if model := e.cfg.Models[stage]; model != "" {
+			return model
+		}
+	}
+	return e.model
+}
+
+func (e *Engine) ask(ctx context.Context, worktree, prompt string, readOnly bool, model string) (string, error) {
 	res, err := e.run.Run(ctx, runner.RunRequest{
-		Prompt: prompt, Model: e.model, WorkDir: worktree,
+		Prompt: prompt, Model: model, WorkDir: worktree,
 		Timeout: e.timeout, ReadOnly: readOnly,
 	})
 	if err != nil {
@@ -356,24 +367,24 @@ func (e *Engine) ask(ctx context.Context, worktree, prompt string, readOnly bool
 	return res.RawOutput, nil
 }
 
-func (e *Engine) askReadOnly(ctx context.Context, worktree, prompt string) (string, error) {
-	return e.askGuarded(ctx, worktree, prompt, e.timeout)
+func (e *Engine) askReadOnly(ctx context.Context, worktree, prompt, model string) (string, error) {
+	return e.askGuarded(ctx, worktree, prompt, e.timeout, model)
 }
 
 // askReview runs a review with a shorter timeout. The issue, plan, criteria,
 // and diff are already in the prompt; the bound keeps a wandering review from
 // stalling the queue.
 func (e *Engine) askReview(ctx context.Context, worktree, prompt string) (string, error) {
-	return e.askGuarded(ctx, worktree, prompt, e.reviewTimeout)
+	return e.askGuarded(ctx, worktree, prompt, e.reviewTimeout, e.modelFor("review"))
 }
 
-func (e *Engine) askGuarded(ctx context.Context, worktree, prompt string, timeout time.Duration) (string, error) {
+func (e *Engine) askGuarded(ctx context.Context, worktree, prompt string, timeout time.Duration, model string) (string, error) {
 	before, err := e.repo.Dirty(ctx, worktree)
 	if err != nil {
 		return "", err
 	}
 	res, err := e.run.Run(ctx, runner.RunRequest{
-		Prompt: prompt, Model: e.model, WorkDir: worktree,
+		Prompt: prompt, Model: model, WorkDir: worktree,
 		Timeout: timeout, ReadOnly: true,
 	})
 	if err != nil {

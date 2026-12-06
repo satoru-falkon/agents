@@ -80,7 +80,7 @@ func (e *Engine) matching(phase, content string) []profile {
 
 func (e *Engine) triage(ctx context.Context, issue github.Issue, job *store.Job, cp *Checkpoint) error {
 	raw, err := e.askReadOnly(ctx, job.Worktree,
-		triagePrompt(e.profiles[e.triageIndex], issue, e.repoContext(job.Worktree)))
+		triagePrompt(e.profiles[e.triageIndex], issue, e.repoContext(job.Worktree)), e.modelFor("triage"))
 	if err != nil {
 		return err
 	}
@@ -132,7 +132,8 @@ func needsInfoBody(res *TriageResult) string {
 
 func (e *Engine) plan(ctx context.Context, issue github.Issue, job *store.Job, cp *Checkpoint) error {
 	raw, err := e.askReadOnly(ctx, job.Worktree,
-		planningPrompt(e.profiles[e.triageIndex], issue, cp.Scope, cp.AcceptanceCriteria, e.repoContext(job.Worktree)))
+		planningPrompt(e.profiles[e.triageIndex], issue, cp.Scope, cp.AcceptanceCriteria, e.repoContext(job.Worktree)),
+		e.modelFor("planning"))
 	if err != nil {
 		return err
 	}
@@ -181,7 +182,8 @@ func (e *Engine) reviewPlan(ctx context.Context, issue github.Issue, job *store.
 	if feedback.Len() > 0 {
 		revised, err := e.askReadOnly(ctx, job.Worktree,
 			planningPrompt(e.profiles[e.triageIndex], issue, cp.Scope, cp.AcceptanceCriteria, e.repoContext(job.Worktree))+
-				"\n\nA review raised these findings. Revise the plan to address them:\n"+feedback.String())
+				"\n\nA review raised these findings. Revise the plan to address them:\n"+feedback.String(),
+			e.modelFor("planning"))
 		if err != nil {
 			return err
 		}
@@ -194,7 +196,8 @@ func (e *Engine) reviewPlan(ctx context.Context, issue github.Issue, job *store.
 }
 
 func (e *Engine) implement(ctx context.Context, issue github.Issue, job *store.Job, cp *Checkpoint) error {
-	raw, err := e.ask(ctx, job.Worktree, implementationPrompt(issue, cp.AcceptanceCriteria, cp.Plan), false)
+	raw, err := e.ask(ctx, job.Worktree, implementationPrompt(issue, cp.AcceptanceCriteria, cp.Plan), false,
+		e.modelFor("implementation"))
 	if err != nil {
 		return err
 	}
@@ -205,7 +208,7 @@ func (e *Engine) implement(ctx context.Context, issue github.Issue, job *store.J
 	if !dirty {
 		return fmt.Errorf("implementation made no changes%s", summarizeOutput(raw))
 	}
-	cp.ModelAttribution = append(cp.ModelAttribution, e.model)
+	cp.ModelAttribution = append(cp.ModelAttribution, e.modelFor("implementation"))
 	job.Checkpoint = mustJSON(cp)
 	return e.transition(job, stateValidating, "implementation written")
 }
@@ -225,7 +228,8 @@ func (e *Engine) validate(ctx context.Context, issue github.Issue, job *store.Jo
 	checks, failure := e.runValidation(ctx, job.Worktree)
 	if failure != "" {
 		if _, err := e.ask(ctx, job.Worktree,
-			implementationRepairPrompt(issue, cp.AcceptanceCriteria, cp.Plan, failure), false); err != nil {
+			implementationRepairPrompt(issue, cp.AcceptanceCriteria, cp.Plan, failure), false,
+			e.modelFor("implementation")); err != nil {
 			return err
 		}
 		if err := e.requireDirty(ctx, job.Worktree, "validation repair"); err != nil {
@@ -296,7 +300,8 @@ func (e *Engine) reviewChange(ctx context.Context, issue github.Issue, job *stor
 	}
 	if feedback.Len() > 0 {
 		if _, err := e.ask(ctx, job.Worktree,
-			implementationRepairPrompt(issue, cp.AcceptanceCriteria, cp.Plan, feedback.String()), false); err != nil {
+			implementationRepairPrompt(issue, cp.AcceptanceCriteria, cp.Plan, feedback.String()), false,
+			e.modelFor("implementation")); err != nil {
 			return err
 		}
 		if err := e.requireDirty(ctx, job.Worktree, "review repair"); err != nil {
@@ -341,7 +346,7 @@ func (e *Engine) publish(ctx context.Context, issue github.Issue, job *store.Job
 		return err
 	}
 	if len(cp.ModelAttribution) == 0 {
-		cp.ModelAttribution = []string{e.model}
+		cp.ModelAttribution = []string{e.modelFor("implementation")}
 	}
 	body := e.pullRequestBody(issue, cp, sha)
 	_, url, err := e.gh.CreatePullRequest(ctx, fmt.Sprintf("%s (#%d)", issue.Title, issue.Number),

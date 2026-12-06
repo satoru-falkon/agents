@@ -59,7 +59,10 @@ Labels are the queue and the durable state: `queue_label`,
 `in_progress_label`, `needs_info_label`, and `blocked_label`. Every stage is
 checkpointed in SQLite, so a restarted process resumes where it stopped. The
 worker uses the deployment's `validation_commands` and opens draft PRs by
-default. `skip_change_review` lets a deployment trade the final model review
+default. `modes.work.models` overrides the model per stage (`triage`,
+`planning`, `review`, `implementation`, `retrospective`); stages without an
+override use `defaults.model`. `skip_change_review` lets a deployment trade
+the final model review
 for throughput (plan review and validation still run). An optional
 `modes.work.retrospective` step reviews a finished or
 parked run and files up to `max_issues` evidence-backed improvement issues

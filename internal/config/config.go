@@ -63,6 +63,7 @@ type WorkConfig struct {
 	PlanReviewProfiles   int                  `json:"plan_review_profiles"`
 	ChangeReviewProfiles int                  `json:"change_review_profiles"`
 	SkipChangeReview     bool                 `json:"skip_change_review"`
+	Models               map[string]string    `json:"models,omitempty"`
 	Retrospective        *RetrospectiveConfig `json:"retrospective,omitempty"`
 }
 
@@ -365,6 +366,18 @@ func (c *Config) validateWork(dir string) error {
 	}
 	if w.ChangeReviewProfiles == 0 {
 		w.ChangeReviewProfiles = 1
+	}
+	allowedModels := map[string]bool{
+		"triage": true, "planning": true, "review": true,
+		"implementation": true, "retrospective": true,
+	}
+	for stage, model := range w.Models {
+		if !allowedModels[stage] {
+			return fmt.Errorf("modes.work.models: unknown stage %q", stage)
+		}
+		if strings.TrimSpace(model) == "" {
+			return fmt.Errorf("modes.work.models.%s: model is empty", stage)
+		}
 	}
 	if r := w.Retrospective; r != nil && r.Enabled {
 		if r.Label == "" {
