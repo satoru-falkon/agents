@@ -294,6 +294,38 @@ func TestStageModelsAreUsed(t *testing.T) {
 	}
 }
 
+func TestPlanCapRejectsStillLongPlan(t *testing.T) {
+	repo := &fakeRepo{diff: "diff"}
+	fr := &fakeRunner{repo: repo}
+	huge := "## Plan\n### Task T1: do it\nFiles: x\n" + strings.Repeat("x", 600)
+	fr.script = func(prompt string) (string, error) {
+		switch {
+		case strings.Contains(prompt, "triaging one issue"):
+			return jsonBlock(TriageResult{Outcome: "ready", Scope: "Do it.",
+				AcceptanceCriteria: []string{"it works"}}), nil
+		case strings.Contains(prompt, "Write an implementation plan"),
+			strings.Contains(prompt, "too long for review"):
+			return huge, nil
+		default:
+			return "", nil
+		}
+	}
+	gh := &fakeGitHub{issue: github.Issue{Number: 42, Title: "Do the thing",
+		Body: "Please do the thing.", Labels: []string{"agent:ready"}}}
+	e, st := newTestEngine(t, []string{"true"}, gh, repo, fr)
+	e.planMaxBytes = 200
+	if _, err := e.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	job, _ := st.GetJob(42)
+	if job.State != stateBlocked {
+		t.Fatalf("state = %q, want blocked", job.State)
+	}
+	if !strings.Contains(job.Error, "maximum") {
+		t.Fatalf("error does not name the cap: %q", job.Error)
+	}
+}
+
 func TestRetrospectiveFilesImprovementIssue(t *testing.T) {
 	repo := &fakeRepo{diff: "diff"}
 	fr := &fakeRunner{repo: repo}

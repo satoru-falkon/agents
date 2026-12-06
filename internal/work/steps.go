@@ -141,6 +141,17 @@ func (e *Engine) plan(ctx context.Context, issue github.Issue, job *store.Job, c
 	if len(plan) < 40 || !strings.Contains(plan, "### Task") {
 		return fmt.Errorf("planning output is not a task plan")
 	}
+	if len(plan) > e.planMaxBytes {
+		condensed, err := e.askReadOnly(ctx, job.Worktree,
+			condensePlanPrompt(plan, e.planMaxBytes), e.modelFor("planning"))
+		if err != nil {
+			return err
+		}
+		plan = strings.TrimSpace(condensed)
+		if len(plan) > e.planMaxBytes {
+			return fmt.Errorf("planning output is %d bytes; maximum is %d", len(plan), e.planMaxBytes)
+		}
+	}
 	cp.Plan = plan
 	job.Checkpoint = mustJSON(cp)
 	return e.transition(job, stateReviewingPlan, "plan written")

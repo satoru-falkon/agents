@@ -90,6 +90,18 @@ permissions, money/tax math, or public API changes explicitly when present.`,
 		p.instructions, issueBlock(issue), scope, criteriaBlock(criteria), repoContext)
 }
 
+func condensePlanPrompt(plan string, maxBytes int) string {
+	return fmt.Sprintf(`The plan below is too long for review (%d bytes; limit %d).
+Rewrite the SAME plan in at most 120 lines and 8 tasks, keeping every task,
+file path, acceptance criterion, migration/permission note, and focused
+validation. Do not add or remove scope. Return Markdown only, starting with
+"## Plan".
+
+<plan>
+%s
+</plan>`, len(plan), maxBytes, plan)
+}
+
 func planReviewPrompt(p profile, issue github.Issue, criteria []string, plan string) string {
 	return fmt.Sprintf(`%s
 
