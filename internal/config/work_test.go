@@ -91,6 +91,24 @@ func TestWorkModeChecksProfileFile(t *testing.T) {
 	}
 }
 
+func TestStageModelsValidation(t *testing.T) {
+	dir := t.TempDir()
+	writeProfile(t, dir)
+	c := workConfig(dir)
+	c.Work().Models = map[string]string{"planning": "provider/strong"}
+	if err := c.Validate(dir); err != nil {
+		t.Fatalf("valid models rejected: %v", err)
+	}
+	c.Work().Models = map[string]string{"bogus": "provider/model"}
+	if err := c.Validate(dir); err == nil || !strings.Contains(err.Error(), "unknown stage") {
+		t.Fatalf("want unknown stage error, got %v", err)
+	}
+	c.Work().Models = map[string]string{"planning": " "}
+	if err := c.Validate(dir); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Fatalf("want empty model error, got %v", err)
+	}
+}
+
 func TestRetrospectiveDefaults(t *testing.T) {
 	dir := t.TempDir()
 	writeProfile(t, dir)

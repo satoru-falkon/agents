@@ -70,7 +70,7 @@ func (e *Engine) maybeRetrospect(issue github.Issue) {
 func (e *Engine) retrospect(ctx context.Context, issue github.Issue, job *store.Job, cp *Checkpoint) {
 	events, _ := e.store.ListJobEvents(issue.Number)
 	prompt := e.retroPrompt(issue, job, cp, events)
-	raw, err := e.askGuarded(ctx, job.Worktree, prompt, e.retro.timeout)
+	raw, err := e.askGuarded(ctx, job.Worktree, prompt, e.retro.timeout, e.modelFor("retrospective"))
 	if err != nil {
 		e.logf("#%d retrospective failed: %v", issue.Number, err)
 		return
@@ -102,7 +102,7 @@ func (e *Engine) retrospect(ctx context.Context, issue github.Issue, job *store.
 			body = candidate.Evidence
 		}
 		body = fmt.Sprintf("%s\n\n---\nFiled by the work agent retrospective after #%d (final state: `%s`).\nEvidence: %s\nModel: `%s`",
-			body, issue.Number, job.State, strings.TrimSpace(candidate.Evidence), e.model)
+			body, issue.Number, job.State, strings.TrimSpace(candidate.Evidence), e.modelFor("retrospective"))
 		number, err := e.gh.CreateIssue(ctx, title, body, []string{e.retro.label})
 		if err != nil {
 			e.logf("#%d retrospective could not file %q: %v", issue.Number, title, err)

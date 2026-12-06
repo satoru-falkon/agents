@@ -260,6 +260,40 @@ func TestRunOnceHappyPath(t *testing.T) {
 	}
 }
 
+func TestStageModelsAreUsed(t *testing.T) {
+	repo := &fakeRepo{diff: "diff"}
+	fr := &fakeRunner{repo: repo}
+	fr.script = happyScript(repo)
+	gh := &fakeGitHub{issue: github.Issue{Number: 42, Title: "Do the thing",
+		Body: "Please do the thing.", Labels: []string{"agent:ready"}}}
+	e, _ := newTestEngine(t, []string{"true"}, gh, repo, fr)
+	e.cfg.Models = map[string]string{
+		"triage": "p/triage", "planning": "p/plan", "review": "p/review", "implementation": "p/impl",
+	}
+	if _, err := e.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	want := map[string]string{
+		"triaging one issue":           "p/triage",
+		"Write an implementation plan": "p/plan",
+		"Review the plan":              "p/review",
+		"Implement the approved plan":  "p/impl",
+	}
+	seen := map[string]string{}
+	for _, req := range fr.reqs {
+		for marker := range want {
+			if strings.Contains(req.Prompt, marker) {
+				seen[marker] = req.Model
+			}
+		}
+	}
+	for marker, model := range want {
+		if seen[marker] != model {
+			t.Fatalf("%q used model %q, want %q", marker, seen[marker], model)
+		}
+	}
+}
+
 func TestRetrospectiveFilesImprovementIssue(t *testing.T) {
 	repo := &fakeRepo{diff: "diff"}
 	fr := &fakeRunner{repo: repo}
