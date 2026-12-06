@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
+	"github.com/satoru-falkon/agents/internal/config"
 	"github.com/satoru-falkon/agents/internal/github"
 	"github.com/satoru-falkon/agents/internal/runner"
 	"github.com/satoru-falkon/agents/internal/store"
@@ -80,7 +82,7 @@ func (e *Engine) matching(phase, content string) []profile {
 
 func (e *Engine) triage(ctx context.Context, issue github.Issue, job *store.Job, cp *Checkpoint) error {
 	raw, err := e.askReadOnly(ctx, job.Worktree,
-		triagePrompt(e.profiles[e.triageIndex], issue, e.repoContext(job.Worktree)), e.modelFor("triage"))
+		triagePrompt(e.profiles[e.triageIndex], issue, e.repoContext(job.Worktree)), e.modelsFor("triage"))
 	if err != nil {
 		return err
 	}
@@ -130,10 +132,29 @@ func needsInfoBody(res *TriageResult) string {
 	return b.String()
 }
 
+var planFilesRe = regexp.MustCompile(`(?m)^Files:\s*(.+)$`)
+
+func planFileCount(plan string) int {
+	paths := map[string]bool{}
+	for _, match := range planFilesRe.FindAllStringSubmatch(plan, -1) {
+		for _, path := range strings.Split(match[1], ",") {
+			path = strings.Trim(strings.TrimSpace(path), "`")
+			if path != "" {
+				paths[path] = true
+			}
+		}
+	}
+	return len(paths)
+}
+
+func planIsComplex(plan string, criteria []string, cfg *config.EscalationConfig) bool {
+	return len(plan) > cfg.PlanBytes || len(criteria) > cfg.Criteria || planFileCount(plan) > cfg.Files
+}
+
 func (e *Engine) plan(ctx context.Context, issue github.Issue, job *store.Job, cp *Checkpoint) error {
 	raw, err := e.askReadOnly(ctx, job.Worktree,
 		planningPrompt(e.profiles[e.triageIndex], issue, cp.Scope, cp.AcceptanceCriteria, e.repoContext(job.Worktree)),
-		e.modelFor("planning"))
+		e.modelsFor("planning"))
 	if err != nil {
 		return err
 	}
@@ -141,9 +162,21 @@ func (e *Engine) plan(ctx context.Context, issue github.Issue, job *store.Job, c
 	if len(plan) < 40 || !strings.Contains(plan, "### Task") {
 		return fmt.Errorf("planning output is not a task plan")
 	}
+	if e.escalation != nil && e.escalation.Enabled && planIsComplex(plan, cp.AcceptanceCriteria, e.escalation) {
+		escalated, err := e.askReadOnly(ctx, job.Worktree,
+			planningPrompt(e.profiles[e.triageIndex], issue, cp.Scope, cp.AcceptanceCriteria, e.repoContext(job.Worktree))+
+				"\n\nThis ticket exceeded the simple-plan budget. Produce a concise, complete plan with every task, file path, focused validation, and acceptance criterion.",
+			withFallback(e.escalation.PlanningModel, e.modelFor("planning")))
+		if err != nil {
+			e.logf("#%d escalation plan failed, keeping the DeepSeek plan: %v", issue.Number, err)
+		} else if trimmed := strings.TrimSpace(escalated); strings.Contains(trimmed, "### Task") {
+			plan = trimmed
+			cp.EscalatedModel = e.escalation.ReviewModel
+		}
+	}
 	if len(plan) > e.planMaxBytes {
 		condensed, err := e.askReadOnly(ctx, job.Worktree,
-			condensePlanPrompt(plan, e.planMaxBytes), e.modelFor("planning"))
+			condensePlanPrompt(plan, e.planMaxBytes), e.planningModels(cp))
 		if err != nil {
 			return err
 		}
@@ -161,7 +194,7 @@ func (e *Engine) reviewPlan(ctx context.Context, issue github.Issue, job *store.
 	content := issue.Title + "\n" + issue.Body + "\n" + strings.Join(cp.AcceptanceCriteria, "\n") + "\n" + cp.Plan
 	var feedback strings.Builder
 	runReview := func(p profile, prompt string) error {
-		raw, err := e.askReview(ctx, job.Worktree, prompt)
+		raw, err := e.askReview(ctx, job.Worktree, prompt, e.reviewModels(cp))
 		if err != nil {
 			return err
 		}
@@ -194,7 +227,7 @@ func (e *Engine) reviewPlan(ctx context.Context, issue github.Issue, job *store.
 		revised, err := e.askReadOnly(ctx, job.Worktree,
 			planningPrompt(e.profiles[e.triageIndex], issue, cp.Scope, cp.AcceptanceCriteria, e.repoContext(job.Worktree))+
 				"\n\nA review raised these findings. Revise the plan to address them:\n"+feedback.String(),
-			e.modelFor("planning"))
+			e.planningModels(cp))
 		if err != nil {
 			return err
 		}
@@ -208,7 +241,7 @@ func (e *Engine) reviewPlan(ctx context.Context, issue github.Issue, job *store.
 
 func (e *Engine) implement(ctx context.Context, issue github.Issue, job *store.Job, cp *Checkpoint) error {
 	raw, err := e.ask(ctx, job.Worktree, implementationPrompt(issue, cp.AcceptanceCriteria, cp.Plan), false,
-		e.modelFor("implementation"))
+		e.modelsFor("implementation"))
 	if err != nil {
 		return err
 	}
@@ -240,7 +273,7 @@ func (e *Engine) validate(ctx context.Context, issue github.Issue, job *store.Jo
 	if failure != "" {
 		if _, err := e.ask(ctx, job.Worktree,
 			implementationRepairPrompt(issue, cp.AcceptanceCriteria, cp.Plan, failure), false,
-			e.modelFor("implementation")); err != nil {
+			e.modelsFor("implementation")); err != nil {
 			return err
 		}
 		if err := e.requireDirty(ctx, job.Worktree, "validation repair"); err != nil {
@@ -295,7 +328,8 @@ func (e *Engine) reviewChange(ctx context.Context, issue github.Issue, job *stor
 	var feedback strings.Builder
 	for _, p := range reviewers {
 		raw, err := e.askReview(ctx, job.Worktree,
-			changeReviewPrompt(p, issue, cp.AcceptanceCriteria, cp.Plan, tail(diff, 60000), validation.String()))
+			changeReviewPrompt(p, issue, cp.AcceptanceCriteria, cp.Plan, tail(diff, 60000), validation.String()),
+			e.reviewModels(cp))
 		if err != nil {
 			return err
 		}
@@ -312,7 +346,7 @@ func (e *Engine) reviewChange(ctx context.Context, issue github.Issue, job *stor
 	if feedback.Len() > 0 {
 		if _, err := e.ask(ctx, job.Worktree,
 			implementationRepairPrompt(issue, cp.AcceptanceCriteria, cp.Plan, feedback.String()), false,
-			e.modelFor("implementation")); err != nil {
+			e.modelsFor("implementation")); err != nil {
 			return err
 		}
 		if err := e.requireDirty(ctx, job.Worktree, "review repair"); err != nil {

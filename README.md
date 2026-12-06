@@ -63,7 +63,11 @@ checkpointed in SQLite, so a restarted process resumes where it stopped. The
 worker uses the deployment's `validation_commands` and opens draft PRs by
 default. `modes.work.models` overrides the model per stage (`triage`,
 `planning`, `review`, `implementation`, `retrospective`); stages without an
-override use `defaults.model`. `plan_max_bytes` (default 24000) condenses an
+override use `defaults.model`. `model_fallbacks` tries a second model when the
+first is rate-limited. `escalation` picks a stronger planner/reviewer only when
+the first plan exceeds configured byte/criteria/file budgets.
+`limit_cooldown_minutes` pauses the queue on a provider usage limit instead of
+parking every ticket. `plan_max_bytes` (default 24000) condenses an
 overlong plan once and parks it if it is still too large. `skip_change_review`
 lets a deployment trade the final model review
 for throughput (plan review and validation still run). An optional

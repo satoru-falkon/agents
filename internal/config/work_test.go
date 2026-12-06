@@ -112,6 +112,46 @@ func TestStageModelsValidation(t *testing.T) {
 	}
 }
 
+func TestEscalationDefaults(t *testing.T) {
+	dir := t.TempDir()
+	writeProfile(t, dir)
+	c := workConfig(dir)
+	c.Work().Escalation = &EscalationConfig{Enabled: true, PlanningModel: "mini/medium"}
+	c.Work().ModelFallbacks = map[string]string{"planning": "paid/max"}
+	if err := c.Validate(dir); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	esc := c.Work().Escalation
+	if esc.ReviewModel != "mini/medium" || esc.PlanBytes != 12000 || esc.Criteria != 6 || esc.Files != 8 {
+		t.Fatalf("escalation defaults not applied: %+v", esc)
+	}
+	if c.Work().LimitCooldownMinutes != 300 {
+		t.Fatalf("limit cooldown = %d, want 300", c.Work().LimitCooldownMinutes)
+	}
+}
+
+func TestEscalationRequiresPlanningModel(t *testing.T) {
+	dir := t.TempDir()
+	writeProfile(t, dir)
+	c := workConfig(dir)
+	c.Work().Escalation = &EscalationConfig{Enabled: true}
+	err := c.Validate(dir)
+	if err == nil || !strings.Contains(err.Error(), "planning_model") {
+		t.Fatalf("want planning_model error, got %v", err)
+	}
+}
+
+func TestModelFallbackRejectsUnknownStage(t *testing.T) {
+	dir := t.TempDir()
+	writeProfile(t, dir)
+	c := workConfig(dir)
+	c.Work().ModelFallbacks = map[string]string{"bogus": "paid/max"}
+	err := c.Validate(dir)
+	if err == nil || !strings.Contains(err.Error(), "unknown stage") {
+		t.Fatalf("want unknown stage error, got %v", err)
+	}
+}
+
 func TestRetrospectiveDefaults(t *testing.T) {
 	dir := t.TempDir()
 	writeProfile(t, dir)

@@ -70,7 +70,7 @@ func (e *Engine) maybeRetrospect(issue github.Issue) {
 func (e *Engine) retrospect(ctx context.Context, issue github.Issue, job *store.Job, cp *Checkpoint) {
 	events, _ := e.store.ListJobEvents(issue.Number)
 	prompt := e.retroPrompt(issue, job, cp, events)
-	raw, err := e.askGuarded(ctx, job.Worktree, prompt, e.retro.timeout, e.modelFor("retrospective"))
+	raw, err := e.askGuarded(ctx, job.Worktree, prompt, e.retro.timeout, e.modelsFor("retrospective"))
 	if err != nil {
 		e.logf("#%d retrospective failed: %v", issue.Number, err)
 		return

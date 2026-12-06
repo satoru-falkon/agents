@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -23,4 +24,17 @@ type RunResult struct {
 
 type Runner interface {
 	Run(ctx context.Context, req RunRequest) (RunResult, error)
+}
+
+// LimitError marks a provider usage/rate limit. The work loop pauses instead
+// of parking every remaining ticket as broken.
+type LimitError struct {
+	Message string
+}
+
+func (e *LimitError) Error() string { return e.Message }
+
+func IsLimit(err error) bool {
+	var limit *LimitError
+	return errors.As(err, &limit)
 }

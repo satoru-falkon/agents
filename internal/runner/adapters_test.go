@@ -85,6 +85,21 @@ func TestOpencodeSendsLargePromptOnStdin(t *testing.T) {
 	}
 }
 
+func TestOpencodeUsageLimitIsClassified(t *testing.T) {
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "limit")
+	script := "#!/bin/sh\necho 'OpenCode Go 5 hour usage limit reached' >&2\nexit 1\n"
+	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := NewOpencode(stub)
+	_, err := r.Run(context.Background(), RunRequest{
+		Prompt: "p", Model: "m", WorkDir: dir, Timeout: time.Minute})
+	if !IsLimit(err) {
+		t.Fatalf("want limit error, got %v", err)
+	}
+}
+
 func TestTimeoutKillsProcess(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "sleeper")
