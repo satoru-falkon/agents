@@ -30,10 +30,13 @@ func TestOpencodeAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"ARG:run", "ARG:--model", "ARG:provider/m", "ARG:scan things", "BEGIN_AGENTS_JSON"} {
+	for _, want := range []string{"ARG:run", "ARG:--model", "ARG:provider/m", "BEGIN_AGENTS_JSON"} {
 		if !strings.Contains(res.RawOutput, want) {
 			t.Fatalf("output missing %q:\n%s", want, res.RawOutput)
 		}
+	}
+	if strings.Contains(res.RawOutput, "ARG:scan things") {
+		t.Fatalf("prompt reached argv instead of stdin:\n%s", res.RawOutput)
 	}
 	if res.Model != "provider/m" {
 		t.Fatalf("model = %q", res.Model)
@@ -61,6 +64,24 @@ func TestClaudeAdapterReportsErrorWithEmptyResult(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "reported error") {
 		t.Fatalf("error message doesn't indicate claude error: %v", err)
+	}
+}
+
+func TestOpencodeSendsLargePromptOnStdin(t *testing.T) {
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "stdin-echo")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\ncat\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prompt := strings.Repeat("x", 300_000)
+	r := NewOpencode(stub)
+	res, err := r.Run(context.Background(), RunRequest{
+		Prompt: prompt, Model: "provider/m", WorkDir: dir, Timeout: time.Minute})
+	if err != nil {
+		t.Fatalf("large prompt failed: %v", err)
+	}
+	if res.RawOutput != prompt {
+		t.Fatalf("stdin prompt was not forwarded intact (%d bytes)", len(res.RawOutput))
 	}
 }
 

@@ -59,6 +59,7 @@ type WorkConfig struct {
 	DraftPR              bool                 `json:"draft_pr"`
 	MaxAttempts          int                  `json:"max_attempts"`
 	TimeoutMinutes       int                  `json:"timeout_minutes"`
+	PlanMaxBytes         int                  `json:"plan_max_bytes"`
 	ReviewTimeoutMinutes int                  `json:"review_timeout_minutes"`
 	PlanReviewProfiles   int                  `json:"plan_review_profiles"`
 	ChangeReviewProfiles int                  `json:"change_review_profiles"`
@@ -357,6 +358,9 @@ func (c *Config) validateWork(dir string) error {
 	}
 	if w.TimeoutMinutes <= 0 {
 		w.TimeoutMinutes = c.Defaults.TimeoutMinutes
+	}
+	if w.PlanMaxBytes <= 0 {
+		w.PlanMaxBytes = 24000
 	}
 	if w.ReviewTimeoutMinutes <= 0 {
 		w.ReviewTimeoutMinutes = 10

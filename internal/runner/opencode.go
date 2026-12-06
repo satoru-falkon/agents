@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -16,7 +17,10 @@ func NewOpencode(command string) Runner { return &opencodeRunner{command} }
 func (r *opencodeRunner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, req.Timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, r.command, "run", "--model", req.Model, req.Prompt)
+	// The prompt goes over stdin: plans and diffs can exceed the kernel's
+	// argv limit, and an E2BIG failure is indistinguishable from a dead model.
+	cmd := exec.CommandContext(ctx, r.command, "run", "--model", req.Model)
+	cmd.Stdin = strings.NewReader(req.Prompt)
 	cmd.Dir = req.WorkDir
 	if req.ReadOnly {
 		cmd.Env = append(os.Environ(),

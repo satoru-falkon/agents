@@ -115,6 +115,7 @@ type Engine struct {
 	model         string
 	timeout       time.Duration
 	reviewTimeout time.Duration
+	planMaxBytes  int
 	profiles      []profile
 	triageIndex   int
 	retro         *retroConfig
@@ -148,6 +149,7 @@ func newEngine(dep *config.Deployment, st *store.Store, gh GitHub, repo Repo, r 
 		run: r, model: dep.Config.Defaults.Model,
 		timeout:       time.Duration(cfg.TimeoutMinutes) * time.Minute,
 		reviewTimeout: time.Duration(cfg.ReviewTimeoutMinutes) * time.Minute,
+		planMaxBytes:  cfg.PlanMaxBytes,
 		triageIndex:   -1,
 		log:           os.Stderr,
 	}

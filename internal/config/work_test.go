@@ -58,6 +58,9 @@ func TestWorkModeValidWithoutScanAgents(t *testing.T) {
 	if w.ReviewTimeoutMinutes != 10 || w.PlanReviewProfiles != 3 || w.ChangeReviewProfiles != 1 {
 		t.Fatalf("review defaults not applied: %+v", w)
 	}
+	if w.PlanMaxBytes != 24000 {
+		t.Fatalf("plan cap default = %d, want 24000", w.PlanMaxBytes)
+	}
 }
 
 func TestWorkModeRequiresValidationCommand(t *testing.T) {
