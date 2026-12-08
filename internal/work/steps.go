@@ -150,6 +150,8 @@ func planValidationCommands(plan string) []string {
 			continue
 		}
 		if strings.Contains(lower, "local-gates.sh") ||
+			strings.Contains(lower, "work-validation") ||
+			strings.Contains(lower, "validate-worktree") ||
 			strings.Contains(lower, "mutants") ||
 			strings.Contains(lower, "contador-e2e") ||
 			strings.Contains(lower, "playwright") ||
