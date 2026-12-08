@@ -38,3 +38,20 @@ func IsLimit(err error) bool {
 	var limit *LimitError
 	return errors.As(err, &limit)
 }
+
+// SpawnError marks a failure that happened before the agent could run: the
+// command could not be forked/executed, or the prompt could not be passed to
+// it. It says nothing about the ticket, so work mode retries it once with a
+// compacted prompt instead of parking the ticket as broken.
+type SpawnError struct {
+	Bytes int
+	Err   error
+}
+
+func (e *SpawnError) Error() string { return "spawn agent: " + e.Err.Error() }
+func (e *SpawnError) Unwrap() error { return e.Err }
+
+func IsSpawn(err error) bool {
+	var spawn *SpawnError
+	return errors.As(err, &spawn)
+}

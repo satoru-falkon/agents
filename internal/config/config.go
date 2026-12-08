@@ -59,16 +59,32 @@ type WorkConfig struct {
 	DraftPR              bool                 `json:"draft_pr"`
 	MaxAttempts          int                  `json:"max_attempts"`
 	TimeoutMinutes       int                  `json:"timeout_minutes"`
+	ValidationTimeoutMin int                  `json:"validation_timeout_minutes"`
 	PlanMaxBytes         int                  `json:"plan_max_bytes"`
+	PlanMaxLines         int                  `json:"plan_max_lines"`
 	ReviewTimeoutMinutes int                  `json:"review_timeout_minutes"`
 	PlanReviewProfiles   int                  `json:"plan_review_profiles"`
 	ChangeReviewProfiles int                  `json:"change_review_profiles"`
 	SkipChangeReview     bool                 `json:"skip_change_review"`
+	ForceReviewLabels    []string             `json:"force_change_review_labels,omitempty"`
+	RequireGateReceipt   bool                 `json:"require_gate_receipt"`
+	RetrySpawnFailures   *bool                `json:"retry_spawn_failures,omitempty"`
+	RunPlanValidation    *bool                `json:"run_plan_validation,omitempty"`
 	LimitCooldownMinutes int                  `json:"limit_cooldown_minutes"`
 	Models               map[string]string    `json:"models,omitempty"`
 	ModelFallbacks       map[string]string    `json:"model_fallbacks,omitempty"`
 	Escalation           *EscalationConfig    `json:"escalation,omitempty"`
 	Retrospective        *RetrospectiveConfig `json:"retrospective,omitempty"`
+	FollowUps            *FollowUpConfig      `json:"follow_ups,omitempty"`
+}
+
+// FollowUpConfig lets publishing open one review-follow-up issue per deferred
+// review finding. Off by default: a deployment that cannot write issues, or
+// that prefers to triage the PR body itself, keeps the findings in the body.
+type FollowUpConfig struct {
+	Enabled bool   `json:"enabled"`
+	Label   string `json:"label"`
+	Max     int    `json:"max"`
 }
 
 // EscalationConfig selects a stronger planning/review model only when the
@@ -373,8 +389,14 @@ func (c *Config) validateWork(dir string) error {
 	if w.TimeoutMinutes <= 0 {
 		w.TimeoutMinutes = c.Defaults.TimeoutMinutes
 	}
+	if w.ValidationTimeoutMin <= 0 {
+		w.ValidationTimeoutMin = 90
+	}
 	if w.PlanMaxBytes <= 0 {
-		w.PlanMaxBytes = 24000
+		w.PlanMaxBytes = 32768
+	}
+	if w.PlanMaxLines <= 0 {
+		w.PlanMaxLines = 120
 	}
 	if w.LimitCooldownMinutes <= 0 {
 		w.LimitCooldownMinutes = 300
@@ -397,13 +419,29 @@ func (c *Config) validateWork(dir string) error {
 		}
 	}
 	if w.ReviewTimeoutMinutes <= 0 {
-		w.ReviewTimeoutMinutes = 10
+		w.ReviewTimeoutMinutes = 20
 	}
 	if w.PlanReviewProfiles <= 0 {
 		w.PlanReviewProfiles = 3
 	}
 	if w.ChangeReviewProfiles == 0 {
 		w.ChangeReviewProfiles = 1
+	}
+	if w.RetrySpawnFailures == nil {
+		enabled := true
+		w.RetrySpawnFailures = &enabled
+	}
+	if w.RunPlanValidation == nil {
+		enabled := true
+		w.RunPlanValidation = &enabled
+	}
+	if f := w.FollowUps; f != nil && f.Enabled {
+		if f.Label == "" {
+			f.Label = "review-follow-up"
+		}
+		if f.Max <= 0 {
+			f.Max = 5
+		}
 	}
 	allowedModels := map[string]bool{
 		"triage": true, "planning": true, "review": true,

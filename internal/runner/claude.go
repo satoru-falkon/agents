@@ -30,6 +30,9 @@ func (r *claudeRunner) Run(ctx context.Context, req RunRequest) (RunResult, erro
 	cmd.WaitDelay = 2 * time.Second // backstop: force-close pipes if anything survives
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if isSpawnFailure(err) {
+			return RunResult{}, &SpawnError{Bytes: len(req.Prompt), Err: fmt.Errorf("%w: %s", err, truncate(string(out), 2000))}
+		}
 		return RunResult{}, fmt.Errorf("claude: %w: %s", err, truncate(string(out), 2000))
 	}
 	raw := string(out)
