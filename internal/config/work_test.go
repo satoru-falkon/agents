@@ -55,11 +55,11 @@ func TestWorkModeValidWithoutScanAgents(t *testing.T) {
 	if w.PollMinutes != 5 || w.BranchPrefix != "agent/issue-" {
 		t.Fatalf("defaults not applied: %+v", w)
 	}
-	if w.ReviewTimeoutMinutes != 10 || w.PlanReviewProfiles != 3 || w.ChangeReviewProfiles != 1 {
+	if w.ReviewTimeoutMinutes != 20 || w.PlanReviewProfiles != 3 || w.ChangeReviewProfiles != 1 {
 		t.Fatalf("review defaults not applied: %+v", w)
 	}
-	if w.PlanMaxBytes != 24000 {
-		t.Fatalf("plan cap default = %d, want 24000", w.PlanMaxBytes)
+	if w.PlanMaxBytes != 32768 || w.PlanMaxLines != 120 {
+		t.Fatalf("plan cap default = %d/%d, want 32768/120", w.PlanMaxBytes, w.PlanMaxLines)
 	}
 }
 

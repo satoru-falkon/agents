@@ -44,6 +44,9 @@ type Repo interface {
 	HeadSHA(ctx context.Context, dir string) (string, error)
 	Dirty(ctx context.Context, dir string) (bool, error)
 	Diff(ctx context.Context, dir string) (string, error)
+	DiffFrom(ctx context.Context, dir, baseSHA string) (string, error)
+	ChangedSince(ctx context.Context, dir, baseSHA string) ([]string, error)
+	MergeBase(ctx context.Context, dir, ref string) (string, error)
 	CommitAll(ctx context.Context, dir, message, userName, userEmail string) (string, error)
 	Push(ctx context.Context, dir, branch string) error
 }
@@ -64,25 +67,41 @@ const (
 
 // Checkpoint is everything a resumed job needs beyond the job row.
 type Checkpoint struct {
-	Scope              string            `json:"scope,omitempty"`
-	AcceptanceCriteria []string          `json:"acceptance_criteria,omitempty"`
-	Questions          []string          `json:"questions,omitempty"`
-	Plan               string            `json:"plan,omitempty"`
-	BaseSHA            string            `json:"base_sha,omitempty"`
-	CommitSHA          string            `json:"commit_sha,omitempty"`
-	Reviews            []Review          `json:"reviews,omitempty"`
-	Validation         []ValidationCheck `json:"validation,omitempty"`
-	ModelAttribution   []string          `json:"model_attribution,omitempty"`
-	EscalatedModel     string            `json:"escalated_model,omitempty"`
-	Retrospective      string            `json:"retrospective,omitempty"`
-	RetroIssues        []int             `json:"retro_issues,omitempty"`
+	Scope              string              `json:"scope,omitempty"`
+	AcceptanceCriteria []string            `json:"acceptance_criteria,omitempty"`
+	Questions          []string            `json:"questions,omitempty"`
+	Plan               string              `json:"plan,omitempty"`
+	BaseSHA            string              `json:"base_sha,omitempty"`
+	CommitSHA          string              `json:"commit_sha,omitempty"`
+	Reviews            []Review            `json:"reviews,omitempty"`
+	Validation         []ValidationCheck   `json:"validation,omitempty"`
+	CriterionEvidence  []CriterionEvidence `json:"criterion_evidence,omitempty"`
+	ModelAttribution   []string            `json:"model_attribution,omitempty"`
+	EscalatedModel     string              `json:"escalated_model,omitempty"`
+	Retrospective      string              `json:"retrospective,omitempty"`
+	RetroIssues        []int               `json:"retro_issues,omitempty"`
+	ScopeChanges       []string            `json:"scope_changes,omitempty"`
+	FollowUpIssues     []int               `json:"follow_up_issues,omitempty"`
+	ReviewSkipped      string              `json:"review_skipped,omitempty"`
+	GateReceipt        string              `json:"gate_receipt,omitempty"`
+}
+
+// CriterionEvidence records what actually proved one acceptance criterion,
+// independent of the plan's claim about it.
+type CriterionEvidence struct {
+	ID       string `json:"id"`
+	Status   string `json:"status"` // verified | partial | unverified
+	Evidence string `json:"evidence"`
+	Command  string `json:"command,omitempty"`
 }
 
 type Review struct {
 	Agent       string    `json:"agent"`
+	Phase       string    `json:"phase,omitempty"` // plan | risk | change
 	Blocking    []Finding `json:"blocking"`
 	Important   []Finding `json:"important"`
 	Suggestions []Finding `json:"suggestions"`
+	Disposition string    `json:"disposition,omitempty"`
 }
 
 type Finding struct {
@@ -107,21 +126,25 @@ type profile struct {
 }
 
 type Engine struct {
-	dep           *config.Deployment
-	cfg           *config.WorkConfig
-	store         *store.Store
-	gh            GitHub
-	repo          Repo
-	run           runner.Runner
-	model         string
-	timeout       time.Duration
-	reviewTimeout time.Duration
-	planMaxBytes  int
-	escalation    *config.EscalationConfig
-	profiles      []profile
-	triageIndex   int
-	retro         *retroConfig
-	log           io.Writer
+	dep               *config.Deployment
+	cfg               *config.WorkConfig
+	store             *store.Store
+	gh                GitHub
+	repo              Repo
+	run               runner.Runner
+	model             string
+	timeout           time.Duration
+	validationTimeout time.Duration
+	reviewTimeout     time.Duration
+	planMaxBytes      int
+	planMaxLines      int
+	retrySpawn        bool
+	runPlanValidation bool
+	escalation        *config.EscalationConfig
+	profiles          []profile
+	triageIndex       int
+	retro             *retroConfig
+	log               io.Writer
 }
 
 type retroConfig struct {
@@ -149,12 +172,16 @@ func newEngine(dep *config.Deployment, st *store.Store, gh GitHub, repo Repo, r 
 		dep: dep, cfg: cfg, store: st,
 		gh: gh, repo: repo,
 		run: r, model: dep.Config.Defaults.Model,
-		timeout:       time.Duration(cfg.TimeoutMinutes) * time.Minute,
-		reviewTimeout: time.Duration(cfg.ReviewTimeoutMinutes) * time.Minute,
-		planMaxBytes:  cfg.PlanMaxBytes,
-		escalation:    cfg.Escalation,
-		triageIndex:   -1,
-		log:           os.Stderr,
+		timeout:           time.Duration(cfg.TimeoutMinutes) * time.Minute,
+		validationTimeout: time.Duration(cfg.ValidationTimeoutMin) * time.Minute,
+		reviewTimeout:     time.Duration(cfg.ReviewTimeoutMinutes) * time.Minute,
+		planMaxBytes:      cfg.PlanMaxBytes,
+		planMaxLines:      cfg.PlanMaxLines,
+		retrySpawn:        cfg.RetrySpawnFailures == nil || *cfg.RetrySpawnFailures,
+		runPlanValidation: cfg.RunPlanValidation == nil || *cfg.RunPlanValidation,
+		escalation:        cfg.Escalation,
+		triageIndex:       -1,
+		log:               os.Stderr,
 	}
 	for _, p := range cfg.Profiles {
 		raw, err := os.ReadFile(filepath.Join(dep.Dir, p.File))
@@ -285,6 +312,20 @@ func (e *Engine) Process(ctx context.Context, issue github.Issue) error {
 				_ = e.gh.RemoveLabel(ctx, issue.Number, e.cfg.InProgressLabel)
 				return stageErr
 			}
+			if isRetryable(stageErr) && job.Attempts < e.cfg.MaxAttempts {
+				job.Attempts++
+				e.checkpointCommit(ctx, job, job.State+" retry")
+				_ = e.gh.RemoveLabel(ctx, issue.Number, e.cfg.InProgressLabel)
+				_ = e.gh.Comment(ctx, issue.Number, fmt.Sprintf(
+					"Transient failure at `%s` (attempt %d of %d); the worker will retry from this checkpoint.\n\n```\n%s\n```",
+					job.State, job.Attempts, e.cfg.MaxAttempts, stageErr))
+				if err := e.store.UpdateJob(job); err != nil {
+					return err
+				}
+				e.logf("#%d transient failure at %s, retrying: %v", issue.Number, job.State, stageErr)
+				return nil
+			}
+			e.checkpointCommit(ctx, job, job.State+" blocked")
 			return e.park(ctx, job, stateBlocked, job.State, stageErr)
 		}
 		if job.State == stateDone || job.State == stateBlocked || job.State == stateNeedsInfo {
@@ -348,10 +389,54 @@ func (e *Engine) park(ctx context.Context, job *store.Job, state, stage string, 
 func (e *Engine) transition(job *store.Job, state, detail string) error {
 	job.State = state
 	job.Error = ""
+	// A successful stage starts a fresh retry budget for the next stage.
+	job.Attempts = 0
 	if err := e.store.UpdateJob(job); err != nil {
 		return err
 	}
 	return e.store.AddJobEvent(job.IssueNumber, state, detail)
+}
+
+// checkpointCommit commits the worktree as a durable handoff before a long or
+// risky step. A killed worker then leaves a branch and a checkpoint instead of
+// an uncommitted tree. It is best effort: failing to commit must not hide the
+// stage error that caused the park.
+func (e *Engine) checkpointCommit(ctx context.Context, job *store.Job, phase string) string {
+	dirty, err := e.repo.Dirty(ctx, job.Worktree)
+	if err != nil || !dirty {
+		if err != nil {
+			e.logf("#%d checkpoint check failed: %v", job.IssueNumber, err)
+		}
+		return ""
+	}
+	sha, err := e.repo.CommitAll(ctx, job.Worktree,
+		fmt.Sprintf("WIP #%d: %s", job.IssueNumber, phase),
+		e.cfg.GitUserName, e.cfg.GitUserEmail)
+	if err != nil {
+		e.logf("#%d checkpoint commit failed: %v", job.IssueNumber, err)
+		return ""
+	}
+	cp := loadCheckpoint(job)
+	cp.CommitSHA = sha
+	job.Checkpoint = mustJSON(cp)
+	if err := e.store.UpdateJob(job); err != nil {
+		e.logf("#%d checkpoint save failed: %v", job.IssueNumber, err)
+	}
+	e.logf("#%d checkpoint %s at %s", job.IssueNumber, phase, sha[:min(8, len(sha))])
+	return sha
+}
+
+func isRetryable(err error) bool {
+	text := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"signal: killed", "context deadline exceeded", "timed out",
+		"connection reset", "temporary failure", "server closed idle connection",
+	} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // modelFor returns the configured model for a stage, falling back to the
@@ -401,7 +486,7 @@ func withFallback(primary, fallback string) []string {
 func (e *Engine) ask(ctx context.Context, worktree, prompt string, readOnly bool, models []string) (string, error) {
 	var last error
 	for _, model := range normalizedModels(models, e.model) {
-		res, err := e.run.Run(ctx, runner.RunRequest{
+		res, err := e.runPrompt(ctx, runner.RunRequest{
 			Prompt: prompt, Model: model, WorkDir: worktree,
 			Timeout: e.timeout, ReadOnly: readOnly,
 		})
@@ -416,6 +501,42 @@ func (e *Engine) ask(ctx context.Context, worktree, prompt string, readOnly bool
 	return "", last
 }
 
+// runPrompt runs one model call and retries a spawn-time failure once with a
+// compacted prompt. A spawn failure is an infrastructure defect, not evidence
+// about the ticket, so it must not consume the ticket's run.
+func (e *Engine) runPrompt(ctx context.Context, req runner.RunRequest) (runner.RunResult, error) {
+	res, err := e.run.Run(ctx, req)
+	if err == nil || !e.retrySpawn || !runner.IsSpawn(err) {
+		return res, err
+	}
+	spawn := &runner.SpawnError{}
+	if errors.As(err, &spawn) {
+		e.logf("agent spawn failed (%d-byte prompt): %v; retrying with a compacted prompt", spawn.Bytes, err)
+	} else {
+		e.logf("agent spawn failed: %v; retrying with a compacted prompt", err)
+	}
+	select {
+	case <-ctx.Done():
+		return runner.RunResult{}, ctx.Err()
+	case <-time.After(time.Second):
+	}
+	req.Prompt = compactPrompt(req.Prompt, 120000)
+	return e.run.Run(ctx, req)
+}
+
+// compactPrompt keeps the instruction-heavy head and the trailing output
+// contract, cutting the middle of an oversized prompt.
+func compactPrompt(prompt string, limit int) string {
+	if len(prompt) <= limit {
+		return prompt
+	}
+	head := limit * 2 / 3
+	tail := limit - head
+	return prompt[:head] +
+		"\n\n[... prompt compacted after a spawn failure; middle omitted ...]\n\n" +
+		prompt[len(prompt)-tail:]
+}
+
 func (e *Engine) askReadOnly(ctx context.Context, worktree, prompt string, models []string) (string, error) {
 	return e.askGuarded(ctx, worktree, prompt, e.timeout, models)
 }
@@ -427,6 +548,18 @@ func (e *Engine) askReview(ctx context.Context, worktree, prompt string, models 
 	return e.askGuarded(ctx, worktree, prompt, e.reviewTimeout, models)
 }
 
+// askReviewTimed is askReview with a per-ticket budget. A timed-out review is
+// retried once: a killed reviewer produced no verdict, so treating that as
+// "skipped" would hide the only check of the final diff.
+func (e *Engine) askReviewTimed(ctx context.Context, worktree, prompt string, timeout time.Duration, models []string) (string, error) {
+	out, err := e.askGuarded(ctx, worktree, prompt, timeout, models)
+	if err == nil || !isRetryable(err) || ctx.Err() != nil {
+		return out, err
+	}
+	e.logf("review timed out after %s; retrying once", timeout)
+	return e.askGuarded(ctx, worktree, prompt, timeout, models)
+}
+
 func (e *Engine) askGuarded(ctx context.Context, worktree, prompt string, timeout time.Duration, models []string) (string, error) {
 	before, err := e.repo.Dirty(ctx, worktree)
 	if err != nil {
@@ -434,7 +567,7 @@ func (e *Engine) askGuarded(ctx context.Context, worktree, prompt string, timeou
 	}
 	var last error
 	for _, model := range normalizedModels(models, e.model) {
-		res, err := e.run.Run(ctx, runner.RunRequest{
+		res, err := e.runPrompt(ctx, runner.RunRequest{
 			Prompt: prompt, Model: model, WorkDir: worktree,
 			Timeout: timeout, ReadOnly: true,
 		})
@@ -492,6 +625,17 @@ func loadCheckpoint(job *store.Job) *Checkpoint {
 func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	if len(s) > 300 {
+		s = s[:300] + "…"
+	}
+	return s
 }
 
 func runShell(ctx context.Context, dir, command string, timeout time.Duration) (string, error) {

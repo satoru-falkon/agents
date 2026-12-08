@@ -67,10 +67,21 @@ override use `defaults.model`. `model_fallbacks` tries a second model when the
 first is rate-limited. `escalation` picks a stronger planner/reviewer only when
 the first plan exceeds configured byte/criteria/file budgets.
 `limit_cooldown_minutes` pauses the queue on a provider usage limit instead of
-parking every ticket. `plan_max_bytes` (default 24000) condenses an
-overlong plan once and parks it if it is still too large. `skip_change_review`
-lets a deployment trade the final model review
-for throughput (plan review and validation still run). An optional
+parking every ticket. `plan_max_bytes` (default 32768) and `plan_max_lines`
+(default 120) reject or condense an overlong plan before review; a plan that
+still breaks the contract is parked. `validation_timeout_minutes` bounds the
+whole validation phase, `run_plan_validation` (default true) runs the plan's
+focused commands and records each result, and `require_gate_receipt` refuses
+to publish unless the repository's gate receipt exists for the shipped HEAD.
+`skip_change_review` lets a deployment trade the final model review
+for throughput, but security/severity labels, a blocking plan finding, and
+review-only decision records always get a change review. The worker commits a
+`WIP #<n>` checkpoint at implementation, validation and review boundaries, so
+a killed process leaves a branch commit instead of a dirty worktree. The
+planner must map every `ACn`, record deviations, and name the test that bites;
+publishing ticks each criterion with captured evidence (or marks it
+`not verified`), includes the review table, plan-named commands and any scope
+changes, and can file deferred findings as `review-follow-up` issues. An optional
 `modes.work.retrospective` step reviews a finished or
 parked run and files up to `max_issues` evidence-backed improvement issues
 (default label `agent-improvement`). The dashboard's **Jobs** tab shows the

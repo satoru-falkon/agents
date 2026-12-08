@@ -158,6 +158,32 @@ func (r *Repo) Diff(ctx context.Context, dir string) (string, error) {
 	return git(ctx, dir, "diff", "HEAD", "--no-ext-diff")
 }
 
+// DiffFrom returns the committed diff between baseSHA and HEAD. Reviewers use
+// it after the worker has checkpointed the implementation: the working tree is
+// then clean, and a working-tree diff would be empty.
+func (r *Repo) DiffFrom(ctx context.Context, dir, baseSHA string) (string, error) {
+	return git(ctx, dir, "diff", baseSHA+"..HEAD", "--no-ext-diff")
+}
+
+// ChangedSince lists the paths committed in dir since baseSHA.
+func (r *Repo) ChangedSince(ctx context.Context, dir, baseSHA string) ([]string, error) {
+	out, err := git(ctx, dir, "diff", "--name-only", baseSHA+"..HEAD")
+	if err != nil {
+		return nil, err
+	}
+	if out == "" {
+		return nil, nil
+	}
+	return strings.Split(out, "\n"), nil
+}
+
+// MergeBase returns the commit where dir's HEAD and ref diverged. The
+// validation wrapper may rebase onto a newer origin/main, so the worker
+// refreshes its base before capturing evidence and scope.
+func (r *Repo) MergeBase(ctx context.Context, dir, ref string) (string, error) {
+	return git(ctx, dir, "merge-base", "HEAD", ref)
+}
+
 // CommitAll stages every change and commits it with the configured identity.
 // The message goes over stdin so backticks and quotes in model-generated text
 // are never interpreted.
